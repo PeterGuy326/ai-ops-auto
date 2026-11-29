@@ -42,7 +42,7 @@ CLI 是 Publisher 的一种执行后端，不是新的控制面。一个发布 C
 | 抖音/头条视频 | [官方开放平台](https://open.douyin.com/platform/resource/docs/openapi/video-management/douyin/create/create-video/) | OAuth/scope/审核后可返回 item id；用户必须明确知情 | 已接 default-off 内置适配器 `douyin_open_api`（未 canary）；准入要求开发者主体为党政机关或事业单位，申请下来之前不可用；`dy-cli` 社区逆向/浏览器路径不默认接入 |
 | 抖音/快手/小红书/B 站/视频号 | [`social-auto-upload@008e4ff`](https://github.com/dreammis/social-auto-upload/commit/008e4ff66abdf48eb1f4b999272ef979711af436) | 当前 main 已标 MIT，但旧审计 pin 仍缺 post ID/URL；B 站路径还可能运行时下载/更新 biliup | 保留兼容 fallback；禁止跟随 main 和运行时自更新，先补结构化回执 |
 | 快手 | [官方 OpenAPI](https://open.kuaishou.com/platform/openApi) | OAuth + `user_video_publish` 等权限，可形成 upload/publish/photoId/readback 链路 | 已接 default-off 内置适配器 `kuaishou_open_api`（未 canary）；需资质认证与接口权限审核；`ks-miniprogram-ci` 只是小程序构建上传，不适用 |
-| B 站 | [官方 Open Platform](https://openhome.bilibili.com/doc) | 提供视频稿件/专栏发布、删除、查询、沙箱和 webhook，需主体认证及 UP 授权 | 长期路线，尚未实现；当前用 bilitool 0.1.3 作 default-off canary；`biliup` 不接入 |
+| B 站 | [官方 Open Platform](https://openhome.bilibili.com/doc) | 提供视频稿件投递（预处理 / 分片上传 / 合片 / 提交）、查询、沙箱和 webhook；全部为 `ARC_BASE`，需企业主体入驻 + 应用申请权限 + UP 授权 | 不实现：官方「入驻」写明暂未开通个人开发者，个人账号拿不到 `client_id`。当前用 bilitool 0.1.3 作 default-off canary（2026-11-28 实号被平台拒绝 `21590`）；`biliup` 不接入 |
 | B 站 | [`biliup 1.2.2`](https://pypi.org/project/biliup/) | 社区上传器；底层能得到 aid/bvid，但 CLI 回执仍不够稳定 | 不再作为首选；只在固定版本和 JSON/readback shim 后 canary |
 | B 站 | [`bilitool 0.1.3`](https://github.com/timerring/bilitool) | MIT 第三方 CLI，走未公开 member 接口；成功只由 stderr 的 bvid 回执给出，退出码不可信 | 已接 default-off canary `bilitool`（未 canary），每账号独立 venv；不接 `append` |
 | B 站 | [`bilibili-cli 0.6.2`](https://pypi.org/project/bilibili-cli/) | 读取/互动为主，只发文字动态，不上传视频 | 可选读取 Adapter |
@@ -92,9 +92,12 @@ YouTube 还有平台级前置条件：2020-07-28 后创建且未经审核的 API
    `-metaJSONout` video ID；默认关闭，等专用频道 private canary。
 3. **已落地（默认关闭；canary 被平台拒绝）**：B 站 `bilitool==0.1.3` 版本门禁 canary，每账号
    独立 venv，只认 stderr 的 bvid 回执；退出码不可信。它走未公开 member 接口，
-   官方 Open Platform 仍是长期路线、尚未实现；`biliup` 不再作为主路线。
+   `biliup` 不再作为主路线。
    2026-11-28 真实账号 canary：登录、健康检查、上传全部成功，发布被平台以 code `21590`
    （“投稿工具已停用”）拒绝，未产生稿件，所以这条路径当前不可用于真发。
+   官方 Open Platform 2026-11-29 读完全部文档后确认**不可用于个人**：「暂未开通个人开发者
+   的申请入驻」，稿件接口全部需要企业主体 + `ARC_BASE` 申请。不实现适配器；合同与结论见
+   [Publishing SOP §三-E](publishing-sop.md)。
 4. **已落地（默认关闭，未 canary）**：抖音与快手的官方视频发布 API 各接了一个
    default-off 适配器（内置 Publisher，未走 Plugin SDK），带分片上传、确定/未知结果语义、
    令牌刷新只在 `login()` 中完成的离线契约测试。两者都受平台准入限制（抖音要求开发者
@@ -122,7 +125,10 @@ YouTube 还有平台级前置条件：2020-07-28 后创建且未经审核的 API
 - `--config-dir`，不再依赖伪造 HOME；
 - 发布后本人文章 readback 和可选 idempotency key。
 
-B 站主路线应以官方 Open Platform 的稿件 ID/查询/webhook 为准；若继续使用 `biliup` fallback，
+B 站的官方 Open Platform 只对企业主体开放（见上文第 3 条），所以这里没有“以官方稿件
+ID/查询/webhook 为准”的主路线可走；个人账号发 B 站请走创作中心网页手动投稿。
+若将来有企业主体再接入官方 API，应以它返回的 `resource_id`（BV 号）为准。若继续使用
+`biliup` fallback，
 仍需把 aid/bvid 原样暴露到 CLI JSON。SAU 当前 main 虽已出现 MIT 标识，生产仍必须固定审计版本、
 禁用运行时下载/更新，并补统一发布回执。
 
