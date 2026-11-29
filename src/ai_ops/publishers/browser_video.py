@@ -412,11 +412,14 @@ class BrowserVideoPublisher(PublisherBase):
                 raw = dict(result.raw_response or {})
                 raw["teardown_error"] = type(exc).__name__
                 return result.model_copy(update={"raw_response": raw})
+            # Every post-click failure is handled inside _do_publish with an
+            # explicit uncertain result, so anything reaching here happened
+            # before the submit button was clicked.
             return PublishResult(
                 success=False,
                 effect_applied=False,
                 retryable=True,
-                error=f"{self.site.label}浏览器启动失败：{exc.__class__.__name__}",
+                error=f"{self.site.label}浏览器流程在提交前中断：{exc.__class__.__name__}",
             )
 
     @staticmethod
