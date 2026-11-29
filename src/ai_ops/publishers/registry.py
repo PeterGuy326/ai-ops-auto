@@ -193,6 +193,19 @@ def build_default_registry(
             registration_id="builtin:bilitool",
         )
 
+    # 浏览器 RPA 视频发布：平台不向个人开放官方发布接口时的自动化路径。
+    # 只装配已有登录流程和发布流程实现的平台；其余平台保持 SAU 路径不变。
+    if getattr(active_config, "browser_video_publisher_enabled", False):
+        from .browser_video import SITES, BrowserVideoPublisher
+
+        for platform in SITES:
+            reg.register(
+                platform,
+                lambda platform=platform: BrowserVideoPublisher(platform),
+                priority=5,
+                registration_id=f"builtin:browser_video:{platform.value}",
+            )
+
     # 抖音开放平台官方视频发布 API canary：文档化接口、无浏览器依赖。官方能力
     # 「代替用户发布内容到抖音」的准入条件是开发者主体为党政机关或事业单位，
     # 且未经真实账号 canary；只有显式开启才装配，并优先于 SAU 浏览器路径。

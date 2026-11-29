@@ -502,6 +502,98 @@ python scripts/bili_pack.py build  --script my-pack.json --out <输出目录>
    确认结果是「结果未知、不重试、转人工」，且平台端没有重复作品。
 6. 关闭 flag，确认同一账号回落到 SAU 路径且行为与此前一致。
 
+## 三-F、浏览器 RPA 视频 Publisher（个人账号路径，默认关闭）
+
+> **定位**：四个平台的官方发布接口都不对个人开放（见平台矩阵与 §三-E），个人账号只剩
+> 「在创作者后台网页里手动投稿」这一条合规路径。`BrowserVideoPublisher` 用真实 Chrome
+> 驱动这个后台：填表、点平台自己的提交按钮。它不伪装客户端、不改指纹、不绕平台风控；
+> 平台一旦拦截（例如 B 站对第三方投稿工具的 `21590`），按平台给的结果如实返回。
+>
+> **状态**：B 站先行；抖音 / 小红书 / 视频号已配置流程与选择器候选，但**选择器未经真机校准**。
+> `BROWSER_VIDEO_PUBLISHER_ENABLED=false` 默认关闭，开启后 priority=5，排在 SAU 路径之前。
+
+### 1. 登录：一次扫码，之后复用 profile
+
+```bash
+# 二维码截图写到 Windows 可打开的目录，扫完自动删除；会话留在 data/browser_profiles/
+python scripts/browser_login.py bilibili --profile main --timeout 1800
+# 账号 id 命名（与 publisher 的目录推导一致）：
+python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
+```
+
+- 目录：`data/browser_profiles/<platform>_<profile>/`；已加入 `.gitignore`，里面就是登录态，
+  等同敏感文件。创建时权限 `0700`，不要复制、提交或打包。
+- publisher 侧凭证：`{"profile": "main"}`（或任意合法目录名）；不传则用 `acc_<account_id>`。
+  凭证里**不存** cookie——cookie 只在 profile 目录里。
+- `POST /accounts/{id}/login` 调 `publisher.login()`，它只验证 profile 还有效，**不会**开二维码；
+  二维码永远由人在可信终端跑上面的脚本。会话失效时 API 返回「登录态已失效」。
+- 会话目录不存在或上传页被踢回登录页时，`publish` 返回 `effect_applied=False, retryable=True`
+  的失败——**没有发出任何写请求**，worker 可以回退到该账号的下一个 Publisher（SAU）；这不是
+  「结果未知」，不会把账号健康降级。
+
+**登录页实测（2026-11-29，本机 headless 真 Chrome，未登录状态）**：
+
+| 平台 | 二维码位置 | 仍处于未登录的判据 | 状态 |
+|---|---|---|---|
+| B站 | passport 页 `.login-scan__qrcode` | 该元素可见 | 已实测 |
+| 抖音 | `#douyin_login_comp_scan_code_qrcode img` | `#douyin_login_comp_scan_title`（“扫码登录”）可见 | 已实测 |
+| 视频号 | `open.weixin.qq.com/connect/qrconnect` iframe 内 `img.qrcode` | `iframe[src*="qrconnect"]` 存在 | 已实测 |
+| 小红书 | 创作平台登录页**只有短信登录**；`www.xiaohongshu.com` 在当前离线环境直接返回 `300012 当前网络存在风险` | `text=短信登录` | **此网络不可用**：不绕过风控，需换被平台接受的网络/账号；短信登录需要人工收码，脚本不支持 |
+| 快手 | 未定位（`cp.kuaishou.com/profile` 当前是营销页） | — | 未验证；不在视频 publisher 的 SITES 里 |
+
+登录完成判据用「未登录标记消失」而不是 URL 子串：抖音登录页就在站点根路径，URL 里没有
+`login`，用 URL 判断会误报「已登录」。
+
+### 2. 发布流程（所有平台共用）
+
+`goto(upload_url)` → 登录墙检查 → 设视频文件 → 等标题框（最长 180 s，等浏览器读完视频）
+→ 填标题/简介 → 逐个填标签并回车 → 选分区（`content.extra.tid_name` / `category`）
+→ 可选封面上传（`content.extra.cover`）→ 在 `expect_response` 里点提交 → 从提交响应取 post id。
+
+- **成功只认平台自己的提交响应**：B 站 `data.bvid`、抖音 `aweme_id`、小红书 `data.note_id`
+  或 `data.id`、视频号 `data.objectId`。toast、跳转、「没报错」都不算。
+- **点了提交但没拿到回执** → `outcome_uncertain=True, retryable=False`，worker 不 fallback、
+  不自动重试，先到平台后台核对。**提交按钮一直不可点**（例如分区没选、视频还在读）→
+  请求从未发出，按确定失败、可重试返回，`steps` 里记录卡在哪一步。
+- 一次只发一个本地视频（`content.videos` 长度必须为 1，≤8 GiB）；多视频/图文会被拒绝，
+  不会打开浏览器。
+- 两个平台差异：抖音上传后自动跳到发布页（标题框出现即视为表单就绪）；小红书需要先在
+  「上传视频」页签；“分区”只有 B 站有。
+
+### 3. 契约测试与真机验收（新平台必走）
+
+```bash
+# 1) 单元契约（不启动浏览器）
+.venv/bin/python -m pytest tests/test_browser_video.py -q
+
+# 2) 真机探测：打印每个候选选择器命中数，导出 page.html / page.png
+python scripts/browser_probe.py bilibili --profile main
+python scripts/browser_probe.py xiaohongshu --profile main --url "https://creator.xiaohongshu.com/publish/publish?source=official"
+
+# 3) 只填表、不提交，截图给人看
+python scripts/browser_canary.py bilibili --pack "/mnt/c/.../B站-自动投稿为什么失效"
+
+# 4) 看过截图后再真发（公开、不可撤销）
+python scripts/browser_canary.py bilibili --pack "..." --submit
+```
+
+验收判据：
+
+- [ ] `browser_probe.py` 里 video/title/desc/tag/submit 至少各有一个候选命中，且提交按钮是
+      平台真正的投稿按钮（不是“保存草稿”“预览”）；
+- [ ] `prepare` 模式截图里标题、简介、标签、分区与素材包一致；
+- [ ] `--submit` 返回 `platform_post_id`，用该 id 打开 `platform_url` 能看到这条作品；
+- [ ] 删掉 profile 再跑一次，得到「登录会话不存在」的确定失败，且浏览器没有启动；
+- [ ] 平台出现风险提示/验证码时立即停手，把截图和返回结果记录下来，不当成成功。
+
+### 4. 风险边界（必须写进运维预期）
+
+- 平台可能把「工具发起的投稿」本身当作违规（B 站 2026-11-28 的 `21590` 就是这么拒的）。
+  这台机器不做规避：不改 UA、不注入指纹、不模拟人工随机轨迹以外的绕过。
+- 同一账号发布间隔仍受 `PUBLISH_MIN_INTERVAL_SECONDS` 限制；建议一平台一次 canary，
+  确认成功后再接第二条。
+- profile 目录是账号资产：丢失只需重新扫码；泄露等于账号会话泄露，按敏感文件处理。
+
 ## 四、二维码递交（首次登录 / cookie 失效）
 
 `POST /accounts/{id}/login` 只调用当前优先级最高的 `publisher.login()`；具体行为由该 Adapter 决定。

@@ -1170,6 +1170,7 @@ def test_bilitool_doctor_check_follows_the_cli_adapter_convention(tmp_path):
         ("douyin_open_api_enabled", "douyin_open_api"),
         ("kuaishou_open_api_enabled", "kuaishou_open_api"),
         ("wechat_mp_api_publisher_enabled", "wechat_mp_api"),
+        ("browser_video_publisher_enabled", "browser_video_rpa"),
     ],
 )
 def test_every_api_or_cli_publish_switch_is_a_live_publication_capability(tmp_path, flag, name):
