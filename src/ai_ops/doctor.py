@@ -985,6 +985,9 @@ def _publication_safety_check(config: Any) -> DoctorCheck:
         "publisher_plugins": bool(getattr(config, "publisher_plugin_allowlist", ())),
         "baijiahao_stub": bool(getattr(config, "baijiahao_publisher_enabled", False)),
         "sohuhao_stub": bool(getattr(config, "sohuhao_publisher_enabled", False)),
+        # Browser RPA goes through the operator's own logged-in Chrome; every
+        # run is a real public post, so it must be visible in the safety check.
+        "browser_video_rpa": bool(getattr(config, "browser_video_publisher_enabled", False)),
     }
     enabled = sorted(name for name, value in live_flags.items() if value)
     policy_problems: list[str] = []

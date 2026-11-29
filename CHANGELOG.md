@@ -108,6 +108,33 @@ once release automation is established.
   uploads nothing. The same script renders byte-identical output on repeated builds (the
   `gradients` background source has its rotation speed and seed pinned). Needs only ffmpeg with
   libass, libx264 and aac. Covered by 24 unit tests that run ffmpeg replaced by a recorder.
+- A default-off `BrowserVideoPublisher` (`BROWSER_VIDEO_PUBLISHER_ENABLED`) for the one publishing
+  route personal accounts have left on Bilibili, Douyin, Xiaohongshu and WeChat Channels: driving
+  the platform's own creator web UI in a real Chrome through a person's QR-scanned session. It
+  fills the upload form and clicks the platform's own submit button; it does not call internal
+  APIs, disguise the client or bypass a risk check. Success requires the platform's submit
+  response to carry a post id (`bvid`, `aweme_id`, `note_id`, `objectId`); a click without a
+  receipt is an unknown outcome that is neither retried nor failed over, while a submit button
+  that never becomes clickable is a definite retryable failure. Selectors are per-site candidate
+  lists and Bilibili, Douyin, Xiaohongshu and WeChat Channels are registered only when the switch
+  is on. `scripts/browser_login.py` saves the login QR as a PNG for a phone to scan and keeps the
+  session in an owner-only `data/browser_profiles/` directory; `scripts/browser_probe.py` dumps a
+  real page's DOM and selector hit counts; `scripts/browser_canary.py` first fills a prepared pack
+  without submitting and saves a screenshot, and only publishes with `--submit`. Bilibili was
+  driven end to end with a real account on 2026-11-30: the canary post `BV18f12zEE2Q` reached
+  review, and the run pinned the current page's real shape — the submit control is
+  `span.submit-add` (not a button) and calls `/x/vu/web/add/v3`; 封面 is required, and without it
+  the click sends no request at all, so a missing cover is now a definite retryable failure before
+  the click instead of an unknown outcome; the required 创作声明 is only chosen when
+  `content.extra["declaration"]` names it verbatim; and the new 分区 picker exposes only
+  top-level groups, so `content.extra["category_parent"]` picks the group when a child name is
+  absent. The cover goes through the page's own 封面制作 dialog (upload → 完成 → 确认同步 →
+  完成), and the flow only counts it done once the cover slot shows the image. The
+  non-Bilibili selectors are still unverified. Login-page checks found
+  the Douyin QR at `#douyin_login_comp_scan_code_qrcode img` and the WeChat Channels QR inside the
+  `open.weixin.qq.com` iframe; Xiaohongshu's creator login offers only SMS login here and its main
+  site answered this network with `300012 当前网络存在风险`, which was reported rather than worked
+  around.
 - Platform access findings from the official documentation, read on 2026-11-29 (no account was
   used and nothing was called). WeChat Channels has no content publishing API open to third
   parties: its documentation section is the store / local-life merchant API, and the four Channels

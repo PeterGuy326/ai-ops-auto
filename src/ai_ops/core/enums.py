@@ -85,6 +85,7 @@ class PublisherKind(str, Enum):
     WECHAT_MP_API = "wechat_mp_api"  # 公众号官方草稿/发布 API（默认关闭 canary）
     DOUYIN_OPEN_API = "douyin_open_api"  # 抖音开放平台官方视频发布 API（默认关闭 canary）
     KUAISHOU_OPEN_API = "kuaishou_open_api"  # 快手开放平台官方视频发布 API（默认关闭 canary）
+    BROWSER_RPA = "browser_rpa"  # 驱动已登录的真实浏览器操作创作者后台（默认关闭）
     XHS_TOOLKIT = "xhs_toolkit"
     XHS_AI_PUBLISHER = "xhs_ai_publisher"
     SHORT_VIDEO_AUTO = "short_video_auto"

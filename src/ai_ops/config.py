@@ -410,6 +410,12 @@ class Settings(BaseSettings):
     baijiahao_publisher_enabled: bool = False
     sohuhao_publisher_enabled: bool = False
 
+    # 浏览器 RPA 视频发布（B站 / 视频号 / 抖音 / 小红书）：驱动操作者自己
+    # 已登录的 Chrome 填表并点平台自己的发布按钮。平台不向个人开放官方发
+    # 布接口时的唯一自动化路径；写请求由平台页面发出，回执取平台自己的响应。
+    # 默认关闭：开启后 priority=5，排在 SAU(10) 之前，未经 canary 不得开启。
+    browser_video_publisher_enabled: bool = False
+
     # ====== 微信公众号官方 API（草稿箱 draft + 发布 freepublish）======
     # 官方文档化接口（api.weixin.qq.com），无浏览器/cookie 依赖。
     # 默认关闭：发布（freepublish）会生成公开文章 URL，完成专用账号 canary
