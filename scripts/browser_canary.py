@@ -2,14 +2,16 @@
 """Fill a prepared video package's upload form, and optionally really publish it.
 
     # 1) 只填表、截图，不提交（平台选择器验收用）
-    python scripts/browser_canary.py bilibili --pack "/mnt/c/.../B站-自动投稿为什么失效"
+    python scripts/browser_canary.py bilibili --pack "/mnt/c/.../B站-自动投稿为什么失效" \
+        --declaration "内容无需标注" --category-parent "科技数码"
 
     # 2) 真实发布 — 公开且不可撤销，只在看过截图后使用
     python scripts/browser_canary.py bilibili --pack "..." --submit
 
 The pack folder must hold ``content.json`` (title/desc/tags[/tid_name]) and the
-video named in it or ``video.mp4``. A report JSON is written next to the pack
-under ``_canary/``. The only success signal is the publisher's receipt id.
+video named in it or ``video.mp4``; a cover image is required where the site
+requires one (Bilibili). A report JSON is written next to the pack under
+``_canary/``. The only success signal is the publisher's receipt id.
 """
 
 from __future__ import annotations
@@ -36,6 +38,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--account-id", type=int, default=0, help="账号 id（只影响日志）")
     parser.add_argument("--submit", action="store_true", help="真的点投稿（默认只填表）")
     parser.add_argument("--evidence", help="截图/报告目录，默认 <pack>/_canary")
+    parser.add_argument(
+        "--declaration",
+        help="创作声明原文（如 内容无需标注）；也可写在 content.json 的 declaration",
+    )
+    parser.add_argument(
+        "--category-parent",
+        help="分区页只列出一级分区时先点它（如 科技数码）；也可写在 content.json",
+    )
     return parser.parse_args(argv)
 
 
@@ -66,6 +76,10 @@ def load_pack(pack: Path) -> PublishContent:
         extra["tid_name"] = manifest["tid_name"]
     if manifest.get("category"):
         extra["category"] = manifest["category"]
+    if manifest.get("declaration"):
+        extra["declaration"] = manifest["declaration"]
+    if manifest.get("category_parent"):
+        extra["category_parent"] = manifest["category_parent"]
     return PublishContent(
         title=str(manifest.get("title") or "").strip(),
         body=str(manifest.get("desc") or "").strip(),
@@ -80,6 +94,10 @@ async def run(args: argparse.Namespace) -> int:
     platform, site = _site(args.platform)
     pack = Path(args.pack)
     content = load_pack(pack)
+    if args.declaration:
+        content.extra["declaration"] = args.declaration
+    if args.category_parent:
+        content.extra["category_parent"] = args.category_parent
     evidence = Path(args.evidence) if args.evidence else pack / "_canary"
     publisher = BrowserVideoPublisher(platform)
     credential = {"profile": args.profile}

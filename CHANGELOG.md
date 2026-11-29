@@ -120,8 +120,17 @@ once release automation is established.
   is on. `scripts/browser_login.py` saves the login QR as a PNG for a phone to scan and keeps the
   session in an owner-only `data/browser_profiles/` directory; `scripts/browser_probe.py` dumps a
   real page's DOM and selector hit counts; `scripts/browser_canary.py` first fills a prepared pack
-  without submitting and saves a screenshot, and only publishes with `--submit`. No real-account
-  publish has been run yet, and the non-Bilibili selectors are unverified. Login-page checks found
+  without submitting and saves a screenshot, and only publishes with `--submit`. Bilibili was
+  driven end to end with a real account on 2026-11-30: the canary post `BV18f12zEE2Q` reached
+  review, and the run pinned the current page's real shape — the submit control is
+  `span.submit-add` (not a button) and calls `/x/vu/web/add/v3`; 封面 is required, and without it
+  the click sends no request at all, so a missing cover is now a definite retryable failure before
+  the click instead of an unknown outcome; the required 创作声明 is only chosen when
+  `content.extra["declaration"]` names it verbatim; and the new 分区 picker exposes only
+  top-level groups, so `content.extra["category_parent"]` picks the group when a child name is
+  absent. The cover goes through the page's own 封面制作 dialog (upload → 完成 → 确认同步 →
+  完成), and the flow only counts it done once the cover slot shows the image. The
+  non-Bilibili selectors are still unverified. Login-page checks found
   the Douyin QR at `#douyin_login_comp_scan_code_qrcode img` and the WeChat Channels QR inside the
   `open.weixin.qq.com` iframe; Xiaohongshu's creator login offers only SMS login here and its main
   site answered this network with `300012 当前网络存在风险`, which was reported rather than worked

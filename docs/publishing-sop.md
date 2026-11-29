@@ -509,7 +509,8 @@ python scripts/bili_pack.py build  --script my-pack.json --out <输出目录>
 > 驱动这个后台：填表、点平台自己的提交按钮。它不伪装客户端、不改指纹、不绕平台风控；
 > 平台一旦拦截（例如 B 站对第三方投稿工具的 `21590`），按平台给的结果如实返回。
 >
-> **状态**：B 站先行；抖音 / 小红书 / 视频号已配置流程与选择器候选，但**选择器未经真机校准**。
+> **状态**：B 站已真机跑通（2026-11-30，稿件 `BV18f12zEE2Q`）；抖音 / 小红书 / 视频号
+> 已配置流程与选择器候选，但**选择器未经真机校准**。
 > `BROWSER_VIDEO_PUBLISHER_ENABLED=false` 默认关闭，开启后 priority=5，排在 SAU 路径之前。
 
 ### 1. 登录：一次扫码，之后复用 profile
@@ -551,7 +552,26 @@ python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
 
 `goto(upload_url)` → 登录墙检查 → 设视频文件 → 等标题框（最长 180 s，等浏览器读完视频）
 → 填标题/简介 → 逐个填标签并回车 → 选分区（`content.extra.tid_name` / `category`）
-→ 可选封面上传（`content.extra.cover`）→ 在 `expect_response` 里点提交 → 从提交响应取 post id。
+→ 选创作声明（`content.extra.declaration`）→ 上传封面（`content.extra.cover`）
+→ 在 `expect_response` 里点提交 → 从提交响应取 post id。
+
+**B 站实测补充（2026-11-30，真实账号，真 Chrome）**：
+
+- 提交按钮是 `<span class="submit-add">立即投稿</span>`，不是 `<button>`；投稿接口是
+  `/x/vu/web/add/v3`（回执路径按 `/x/vu/web/add` 子串匹配）。
+- **封面必填**：没有封面时点「立即投稿」不会发出任何提交请求（控制台只留一句
+  `提交稿件检测失败 undefined`）。因此发布器在点击前检查 `steps["cover"]`，缺封面直接返回
+  「确定失败、可重试」，不会变成「结果未知」。封面流程：`.cover-module .cover-empty` →
+  「拖拽图片或点击上传」→ 隐藏的 image input → `完成` → 弹窗「确认同步」→ 再点一次 `完成`；
+  只有 `.cover-module .cover-img` 出现才算成功。
+- **创作声明必填**，只在 `content.extra["declaration"]` 指明原文时才选（canary 用
+  「内容无需标注」）；发布器不猜内容类型。
+- 分区新界面只列**一级分区**（如 `科技数码`），没有 `野生技术协会` 这类二级项。可给
+  `content.extra["category_parent"]` 先点一级；二级名不存在时 `steps["category"]` 记录
+  `科技数码（无二级 野生技术协会）`，以一级分区提交。
+- 候选命令：`.select-controller`；选项 `div.drop-list-v2-item`；创作声明选项 `li.bcc-option`。
+- 真发结果：同一条 canary 于 2026-11-30 提交成功，稿件 `BV18f12zEE2Q`（审核中），
+  创作中心「全部稿件 14 / 进行中 1」。
 
 - **成功只认平台自己的提交响应**：B 站 `data.bvid`、抖音 `aweme_id`、小红书 `data.note_id`
   或 `data.id`、视频号 `data.objectId`。toast、跳转、「没报错」都不算。
@@ -573,18 +593,20 @@ python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
 python scripts/browser_probe.py bilibili --profile main
 python scripts/browser_probe.py xiaohongshu --profile main --url "https://creator.xiaohongshu.com/publish/publish?source=official"
 
-# 3) 只填表、不提交，截图给人看
-python scripts/browser_canary.py bilibili --pack "/mnt/c/.../B站-自动投稿为什么失效"
+# 3) 只填表、不提交，截图给人看（B 站要带封面、创作声明和一级分区）
+python scripts/browser_canary.py bilibili --pack "/mnt/c/.../B站-自动投稿为什么失效" \
+  --declaration "内容无需标注" --category-parent "科技数码"
 
 # 4) 看过截图后再真发（公开、不可撤销）
-python scripts/browser_canary.py bilibili --pack "..." --submit
+python scripts/browser_canary.py bilibili --pack "..." \
+  --declaration "内容无需标注" --category-parent "科技数码" --submit
 ```
 
 验收判据：
 
 - [ ] `browser_probe.py` 里 video/title/desc/tag/submit 至少各有一个候选命中，且提交按钮是
       平台真正的投稿按钮（不是“保存草稿”“预览”）；
-- [ ] `prepare` 模式截图里标题、简介、标签、分区与素材包一致；
+- [ ] `prepare` 模式截图里标题、简介、标签、分区、创作声明与素材包一致，封面已出现在封面槽；
 - [ ] `--submit` 返回 `platform_post_id`，用该 id 打开 `platform_url` 能看到这条作品；
 - [ ] 删掉 profile 再跑一次，得到「登录会话不存在」的确定失败，且浏览器没有启动；
 - [ ] 平台出现风险提示/验证码时立即停手，把截图和返回结果记录下来，不当成成功。

@@ -33,6 +33,7 @@ class FakeLocator:
         return self
 
     async def wait_for(self, state: str = "visible", timeout: int = 0) -> None:
+        self.page.waits.append((self.selector, state))
         if self.selector not in self.page.present:
             raise TimeoutError(self.selector)
 
@@ -100,6 +101,7 @@ class FakePage:
         self.payload = payload
         self.submit_error = submit_error
         self.click_errors: dict[str, Exception] = {}
+        self.waits: list[tuple[str, str]] = []
         self.goto_calls: list[str] = []
         self.files: list[tuple[str, str]] = []
         self.filled: list[tuple[str, str]] = []
@@ -134,19 +136,28 @@ def _no_sleep(monkeypatch):
 def _content(tmp_path: Path, **overrides) -> PublishContent:
     video = tmp_path / "v.mp4"
     video.write_bytes(b"\x00" * 64)
+    cover = tmp_path / "cover.jpg"
+    cover.write_bytes(b"\xff" * 64)
+    extra: dict = {"cover": str(cover)}
+    if isinstance(overrides.get("extra"), dict):
+        extra.update(overrides.pop("extra"))
     base = {
         "title": "测试标题",
         "body": "测试简介",
         "content_type": ContentType.VIDEO,
         "videos": [str(video)],
         "tags": ["标签一", "标签二"],
+        "extra": extra,
     }
     base.update(overrides)
     return PublishContent(**base)
 
 
+_BILI = bv.SITES[Platform.BILIBILI]
 ALL_FORM = set(bv.SEL_VIDEO_INPUT) | set(bv.SEL_TITLE) | set(bv.SEL_DESC) \
-    | set(bv.SEL_TAG_INPUT) | set(bv.SEL_SUBMIT)
+    | set(bv.SEL_TAG_INPUT) | set(bv.SEL_SUBMIT) \
+    | set(_BILI.cover_open) | set(_BILI.cover_upload) | set(_BILI.cover_image_input) \
+    | set(_BILI.cover_done) | set(_BILI.cover_sync) | set(_BILI.cover_preview)
 
 
 # ---------------------------------------------------------------- pure parts
@@ -335,6 +346,10 @@ def test_the_video_is_uploaded_and_the_copy_is_filled(tmp_path):
     result = _publish_with(page, tmp_path)
 
     assert page.files and page.files[0][1].endswith("v.mp4")
+    # B站's file input is display:none behind a styled button; waiting for
+    # "visible" would time out even though set_input_files works.
+    video_selector = page.files[0][0]
+    assert (video_selector, "attached") in page.waits
     filled = dict(page.filled)
     title_selector = next(s for s in bv.SEL_TITLE if s in filled)
     assert filled[title_selector] == "测试标题"
@@ -365,7 +380,98 @@ def test_a_required_category_is_picked_by_its_visible_name(tmp_path):
     assert opener in page.clicked
     assert option in page.clicked
     assert result.success is True
-    assert result.raw_response["steps"]["category"] is True
+    assert result.raw_response["steps"]["category"] == "野生技术协会"
+
+
+def test_a_two_level_category_falls_back_to_the_group_the_page_exposes(tmp_path):
+    # 2026-11-29: B站's new upload page lists only top-level 分区 (科技数码), so
+    # a tid_name that lives under one is reached by picking the group and
+    # saying so, rather than failing the whole form.
+    opener = bv.SITES[Platform.BILIBILI].category[0]
+    parent_option = 'div.drop-list-v2-item:has-text("科技数码")'
+    page = FakePage(url="https://member.bilibili.com/platform/upload/video/frame",
+                    present=ALL_FORM | {opener, parent_option},
+                    payload={"code": 0, "data": {"bvid": "BV1"}})
+
+    result = asyncio.run(
+        bv.BrowserVideoPublisher(Platform.BILIBILI)._do_publish(
+            page,
+            _content(
+                tmp_path,
+                extra={"tid_name": "野生技术协会", "category_parent": "科技数码"},
+            ),
+            tmp_path / "v.mp4",
+        )
+    )
+
+    assert parent_option in page.clicked
+    assert result.raw_response["steps"]["category"] == "科技数码（无二级 野生技术协会）"
+    assert result.success is True
+
+
+def test_a_named_declaration_is_clicked_verbatim(tmp_path):
+    opener = bv.SITES[Platform.BILIBILI].declaration[0]
+    option = 'li.bcc-option:has-text("内容无需标注")'
+    page = FakePage(url="https://member.bilibili.com/platform/upload/video/frame",
+                    present=ALL_FORM | {opener, option},
+                    payload={"code": 0, "data": {"bvid": "BV1"}})
+
+    result = asyncio.run(
+        bv.BrowserVideoPublisher(Platform.BILIBILI)._do_publish(
+            page,
+            _content(tmp_path, extra={"declaration": "内容无需标注"}),
+            tmp_path / "v.mp4",
+        )
+    )
+
+    assert opener in page.clicked
+    assert option in page.clicked
+    assert result.raw_response["steps"]["declaration"] == "内容无需标注"
+    assert result.success is True
+
+
+def test_the_cover_goes_through_the_sites_own_picker(tmp_path):
+    page = FakePage(url="https://member.bilibili.com/platform/upload/video/frame",
+                    present=ALL_FORM, payload={"code": 0, "data": {"bvid": "BV1"}})
+
+    result = _publish_with(page, tmp_path)
+
+    site = bv.SITES[Platform.BILIBILI]
+    assert site.cover_open[0] in page.clicked
+    assert site.cover_upload[0] in page.clicked
+    assert any(path.endswith("cover.jpg") for _selector, path in page.files)
+    assert result.raw_response["steps"]["cover"] is True
+    assert result.success is True
+
+
+def test_a_required_cover_is_checked_before_the_submit_click(tmp_path):
+    page = FakePage(url="https://member.bilibili.com/platform/upload/video/frame",
+                    present=ALL_FORM, payload={"code": 0, "data": {"bvid": "BV1"}})
+
+    result = asyncio.run(
+        bv.BrowserVideoPublisher(Platform.BILIBILI)._do_publish(
+            page, _content(tmp_path, extra={"cover": ""}), tmp_path / "v.mp4"
+        )
+    )
+
+    # Without a cover the real page ignores 立即投稿 and sends no request, so
+    # this is a definite "nothing written" failure, not an unknown outcome.
+    assert result.success is False
+    assert result.effect_applied is False
+    assert result.retryable is True
+    assert result.outcome_uncertain is False
+    assert result.raw_response["steps"]["cover"] == "none"
+    assert bv.SEL_SUBMIT[0] not in page.clicked
+
+
+def test_an_unset_declaration_is_not_guessed(tmp_path):
+    page = FakePage(url="https://member.bilibili.com/platform/upload/video/frame",
+                    present=ALL_FORM, payload={"code": 0, "data": {"bvid": "BV1"}})
+
+    result = _publish_with(page, tmp_path)
+
+    assert result.raw_response["steps"]["declaration"] == "none"
+    assert not any("bcc-option" in clicked for clicked in page.clicked)
 
 
 def test_a_category_that_cannot_be_picked_is_recorded_not_hidden(tmp_path):
