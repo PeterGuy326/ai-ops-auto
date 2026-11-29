@@ -108,6 +108,15 @@ once release automation is established.
   uploads nothing. The same script renders byte-identical output on repeated builds (the
   `gradients` background source has its rotation speed and seed pinned). Needs only ffmpeg with
   libass, libx264 and aac. Covered by 24 unit tests that run ffmpeg replaced by a recorder.
+- Platform access findings from the official documentation, read on 2026-11-29 (no account was
+  used and nothing was called). WeChat Channels has no content publishing API open to third
+  parties: its documentation section is the store / local-life merchant API, and the four Channels
+  permission sets a third-party platform can apply for cover lead collection, live and creator
+  data and the product showcase, so no official adapter is implemented. For Douyin, the publishing
+  capability for a user's own posts is open only to companies registered for at least one year with
+  registered capital of 500,000 CNY or more (individual businesses are excluded), and still requires
+  the user to tap publish inside Douyin; an app also needs an ICP-filed site to go live. A personal
+  account therefore has no automated path on either platform.
 - A local `ai-ops-mcp` stdio bridge that reuses the Agent contract HTTP client and exposes exactly
   seven Agent operations to MCP clients while keeping all human-only approval operations outside
   the tool surface.
