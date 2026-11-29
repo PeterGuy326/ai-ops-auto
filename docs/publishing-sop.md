@@ -414,8 +414,24 @@ src/ai_ops/
   `outcome=rejected` 是平台的最终答复，`outcome=unknown` 多半是线路故障，先核对再重发。
 - 不接入 `append`（分P）子命令：它以 `verify=False` 调用两个 `http://` member 接口并发送
   `access_key`，会主动降低凭证的传输安全。
-- 官方 Open Platform 的稿件 API 是更稳妥的长期路线，当前未实现；接口契约需登录
-  <https://openhome.bilibili.com/doc> 查看（文档为前端渲染，无法离线抓取）。
+- **官方 Open Platform 走不通（对个人）**。2026-11-29 读完全部官方文档（不需要登录：
+  `GET https://openhome.bilibili.com/arcopen/user/open-doc/view?id=4` 返回整棵文档树，每篇
+  叶子带 Markdown 原文地址）。「入驻」文档写明**「暂未开通个人开发者的申请入驻」**：必须先做
+  企业资质认证（营业执照 + 盖章公函），再创建应用，且应用地址的 ICP 备案主体须与入驻主体
+  一致。视频稿件投递的每个接口（预处理 / 分片上传 / 合片 / 封面 / 提交）都是
+  `Scope: ARC_BASE`「需要申请权限」+「需要用户授权」。所以**没有企业主体就拿不到
+  `client_id`，这条路径不可用，不实现适配器**。
+  合同本身已经清楚，留给将来有企业主体的人：网页授权
+  `account.bilibili.com/pc/account-pc/auth/oauth?client_id&gourl&state` → `code` →
+  `POST api.bilibili.com/x/account-oauth2/v1/token`（`refresh_token` 一次性，每次刷新轮换）；
+  签名 2.0 = 6 个 `x-bili-*` 头按字典序拼 `key:value\n`、去末尾换行、`app_secret` 做
+  HMAC-SHA256 放 `Authorization`；`video/init`（签名）换 `upload_token` →
+  `openupos.bilivideo.com/video/v2/part/upload`（只凭 `upload_token`，裸二进制，分片号从 1 起）
+  → `video/complete`（签名）→ `archive/add-by-utoken`（签名，返回 `resource_id` 即 BV 号）。
+  官方另有 `/mock/...` 沙盒，但同样要求应用已获对应 scope。
+- 结论：**个人账号目前没有可用的 B 站自动发布路径**。bilitool 被平台拒绝，官方 API 需要企业
+  资质。注册表里的 SAU 浏览器 fallback 同样是第三方投稿自动化，从未用真实账号验证过，
+  不能假定它不受同样的限制。要发 B 站请走创作中心网页手动投稿。
 
 ### 验收时的关键 SOP（canary 清单）
 

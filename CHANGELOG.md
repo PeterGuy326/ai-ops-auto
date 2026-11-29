@@ -250,6 +250,12 @@ once release automation is established.
   as things stand. Bilibili's upload lines also fail intermittently with a TLS error; that
   is a traceback and a non-zero exit, so it stays an unknown outcome, and the same canary
   rerun right after the `21590` run stopped that way with the account's health untouched.
+- The official Bilibili Open Platform is not a way around that for an individual. Its full
+  documentation was read on 2026-11-29: onboarding is not open to individual developers, it
+  needs a business identity (licence and stamped letter), and every archive endpoint is
+  `ARC_BASE`, which the application has to be granted. No adapter is written for it. The
+  capability matrix therefore lists Bilibili as Stub: no automated publish path is known to
+  work for a personal account.
 - Those three adapters have now been exercised against the real platforms: with fake
   credentials for all three (pre-publication paths: refresh, health, login, and the real
   `bilitool` 0.1.3 binary driven through the adapter up to its cookie-import step), and for
