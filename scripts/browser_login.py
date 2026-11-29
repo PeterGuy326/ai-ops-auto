@@ -143,6 +143,25 @@ async def take_qr(page: Page, platform: str, spec: LoginSpec, timeout_ms: int = 
     return target
 
 
+async def refresh_if_expired(page: Page, spec: LoginSpec) -> bool:
+    """Click the QR area when the platform says the code has expired.
+
+    The page keeps showing the dead code until someone clicks it; without this
+    a long wait would keep screenshotting an "expired" image forever.
+    """
+    try:
+        if not await page.get_by_text("二维码失效").first.is_visible():
+            return False
+    except Exception:  # noqa: BLE001 - no overlay text is the normal case
+        return False
+    try:
+        await qr_locator(page, spec).click(force=True, timeout=5_000)
+        await page.wait_for_timeout(1_500)
+        return True
+    except Exception:  # noqa: BLE001 - clicking is best effort in a headed window too
+        return False
+
+
 async def wait_for_scan(page: Page, platform: str, spec: LoginSpec, timeout: float) -> bool:
     """Poll until the logged-out markers are gone, refreshing the QR as it ages.
 
@@ -155,6 +174,7 @@ async def wait_for_scan(page: Page, platform: str, spec: LoginSpec, timeout: flo
         if not await is_logged_out(page, spec):
             return True
         if time.monotonic() - shot_at >= QR_REFRESH_SECONDS:
+            await refresh_if_expired(page, spec)
             try:
                 await take_qr(page, platform, spec, timeout_ms=10_000)
                 shot_at = time.monotonic()
@@ -163,13 +183,17 @@ async def wait_for_scan(page: Page, platform: str, spec: LoginSpec, timeout: flo
     return False
 
 
-async def run(platform: str, spec: LoginSpec, profile: str, timeout: float) -> int:
+async def run(
+    platform: str, spec: LoginSpec, profile: str, timeout: float, headed: bool = False
+) -> int:
     directory = profile_dir(platform, profile)
     directory.mkdir(parents=True, exist_ok=True)
     directory.chmod(0o700)  # live session cookies live here
     image: Path | None = None
     kwargs = get_launch_kwargs()
-    kwargs["headless"] = True  # the QR is read from a screenshot, not a window
+    # Headless is fine when the QR is read from a screenshot; --headed opens a
+    # real window (WSLg on this machine) so a person can log in directly.
+    kwargs["headless"] = not headed
     kwargs.setdefault("locale", "zh-CN")
     kwargs.setdefault("viewport", {"width": 1440, "height": 900})
     async with async_playwright() as playwright:
@@ -185,7 +209,10 @@ async def run(platform: str, spec: LoginSpec, profile: str, timeout: float) -> i
                 return 0
             image = await take_qr(page, platform, spec)
             print(f"  ✓ {spec.label}登录二维码：{image}")
-            print("    用手机 App 扫码确认；过期会自动换一张。")
+            if headed:
+                print("    浏览器窗口已打开，也可以直接在窗口里登录；扫码或登录成功会自动继续。")
+            else:
+                print("    用手机 App 扫码确认；过期会自动换一张。")
             if not await wait_for_scan(page, platform, spec, timeout):
                 print(f"  ✗ 等待扫码超时（{timeout:.0f} 秒）", file=sys.stderr)
                 return 1
@@ -210,6 +237,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--timeout", type=float, default=300.0, help="等待扫码的秒数；0 = 一直等到扫码（二维码持续刷新）"
     )
+    parser.add_argument("--headed", action="store_true", help="打开可见的浏览器窗口（WSLg），直接在窗口里登录")
     return parser.parse_args(argv)
 
 
@@ -220,7 +248,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return asyncio.run(
-            run(args.platform, SPECS[args.platform], profile_name(args), args.timeout)
+            run(
+                args.platform,
+                SPECS[args.platform],
+                profile_name(args),
+                args.timeout,
+                args.headed,
+            )
         )
     except Exception as exc:  # noqa: BLE001 - CLI boundary
         print(f"  ✗ 登录失败：{exc.__class__.__name__}: {str(exc)[:200]}", file=sys.stderr)

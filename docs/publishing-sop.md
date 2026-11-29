@@ -516,8 +516,10 @@ python scripts/bili_pack.py build  --script my-pack.json --out <输出目录>
 
 ```bash
 # 二维码截图写到 Windows 可打开的目录，扫完自动删除；会话留在 data/browser_profiles/
-# --timeout 0 = 一直等到扫码，二维码每 45 秒刷新一张
+# --timeout 0 = 一直等到扫码，二维码每 45 秒刷新一张；过期会自动点“点击刷新”
 python scripts/browser_login.py bilibili --profile main --timeout 0
+# 也可以直接开可见窗口（WSLg），人在窗口里扫码或用密码登录：
+python scripts/browser_login.py bilibili --profile main --timeout 0 --headed
 # 账号 id 命名（与 publisher 的目录推导一致）：
 python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
 ```
