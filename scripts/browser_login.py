@@ -214,6 +214,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # This runs unattended in the background; without line buffering the QR
+    # path sits in the buffer until the process exits.
+    sys.stdout.reconfigure(line_buffering=True)
     args = parse_args(argv)
     try:
         return asyncio.run(
