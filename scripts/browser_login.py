@@ -144,10 +144,13 @@ async def take_qr(page: Page, platform: str, spec: LoginSpec, timeout_ms: int = 
 
 
 async def wait_for_scan(page: Page, platform: str, spec: LoginSpec, timeout: float) -> bool:
-    """Poll until the logged-out markers are gone, refreshing the QR as it ages."""
-    deadline = time.monotonic() + timeout
+    """Poll until the logged-out markers are gone, refreshing the QR as it ages.
+
+    ``timeout <= 0`` waits until someone scans; the QR keeps refreshing.
+    """
+    deadline = None if timeout <= 0 else time.monotonic() + timeout
     shot_at = time.monotonic()
-    while time.monotonic() < deadline:
+    while deadline is None or time.monotonic() < deadline:
         await asyncio.sleep(2)
         if not await is_logged_out(page, spec):
             return True
@@ -204,7 +207,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("platform", choices=sorted(SPECS))
     parser.add_argument("--account-id", type=int, help="用平台里的账号 id 命名会话目录（acc_<id>）")
     parser.add_argument("--profile", default="main", help="不传 --account-id 时的会话名")
-    parser.add_argument("--timeout", type=float, default=300.0, help="等待扫码的秒数")
+    parser.add_argument(
+        "--timeout", type=float, default=300.0, help="等待扫码的秒数；0 = 一直等到扫码（二维码持续刷新）"
+    )
     return parser.parse_args(argv)
 
 
