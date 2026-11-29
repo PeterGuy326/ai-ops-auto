@@ -100,6 +100,14 @@ once release automation is established.
   what the job state means for the operator: retried automatically, budget exhausted,
   or outcome unknown and to be checked by hand before resubmitting. `.env.example` now also
   lists `EASEL_WECHAT_PUBLISHER_ENABLED`.
+- `scripts/bili_pack.py`, a submission pack builder for the one Bilibili path a personal account has
+  left: submit by hand. `build --script <json> --out <dir>` renders a silent vertical card video
+  (1080×1920, one 5 s card per slide, H.264 + a silent AAC track) and a cover from one JSON script
+  and writes a copy list in submission-form order; `check` only validates. It refuses to build when
+  the title (80), description (250), joined tags (200) or a body line exceed their limits, and it
+  uploads nothing. The same script renders byte-identical output on repeated builds (the
+  `gradients` background source has its rotation speed and seed pinned). Needs only ffmpeg with
+  libass, libx264 and aac. Covered by 24 unit tests that run ffmpeg replaced by a recorder.
 - A local `ai-ops-mcp` stdio bridge that reuses the Agent contract HTTP client and exposes exactly
   seven Agent operations to MCP clients while keeping all human-only approval operations outside
   the tool surface.
