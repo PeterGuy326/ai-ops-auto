@@ -433,6 +433,25 @@ src/ai_ops/
   资质。注册表里的 SAU 浏览器 fallback 同样是第三方投稿自动化，从未用真实账号验证过，
   不能假定它不受同样的限制。要发 B 站请走创作中心网页手动投稿。
 
+**手动投稿包：`scripts/bili_pack.py`。** 内容已经定稿、只差投稿时，用一份 JSON 脚本一次生成
+`video.mp4`、`cover.jpg` 和 `投稿清单.md`（按投稿页顺序列出标题、分区、简介、标签和核对项），
+再由人打开创作中心逐项粘贴：
+
+```bash
+python scripts/bili_pack.py check --script my-pack.json   # 只校验，不写任何文件
+python scripts/bili_pack.py build  --script my-pack.json --out <输出目录>
+```
+
+- 视频是无声图文卡：1080×1920 竖屏，每页 5 秒，H.264 + 静音 AAC 音轨，没有背景音乐和配音。
+- 脚本字段：`title`、`desc`、`tags`、`cover_title`、`cover_sub`、`tid`、`slides`（每页
+  `kicker`、`title`、`lines`）。标题 ≥80 字、简介 ≥250 字、标签合计 ≥200 字或某行正文超出
+  一行宽度时**不生成任何文件**，退出码 1；脚本读不了或缺字段退出码 2。
+- 同一份脚本多次生成的文件逐字节相同（背景源固定了旋转速度和随机种子），适合放进
+  工单附件或复核留档。
+- 只依赖 ffmpeg（需含 libass、libx264、aac），不需要模型 key，不联网，**不上传任何东西**。
+- 字体：文字用 Noto Sans SC（fontconfig 解析）。换机器后如果画面里没有文字，先确认
+  `fc-match "Noto Sans SC"` 能命中。
+
 ### 验收时的关键 SOP（canary 清单）
 
 0. 用脚本走前两步，它只做到「登录可用」为止，不发布，并且会把登录失败的**真实原因**
