@@ -117,6 +117,11 @@ once release automation is established.
   registered capital of 500,000 CNY or more (individual businesses are excluded), and still requires
   the user to tap publish inside Douyin; an app also needs an ICP-filed site to go live. A personal
   account therefore has no automated path on either platform.
+- Kuaishou, same day and same method (official documentation and the public onboarding page). The
+  developer account accepts companies, individual businesses, public institutions and similar
+  licensed entities only; there is no individual subject, so a personal account cannot obtain an
+  app id. Unlike Douyin, `photo/publish` publishes from the server without a tap inside the app,
+  so the existing adapter can reach a real canary once a licensed entity is available.
 - A local `ai-ops-mcp` stdio bridge that reuses the Agent contract HTTP client and exposes exactly
   seven Agent operations to MCP clients while keeping all human-only approval operations outside
   the tool surface.

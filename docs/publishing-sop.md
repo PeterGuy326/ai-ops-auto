@@ -375,6 +375,15 @@ src/ai_ops/
 
 - **准入**：开发者资质认证（企业/法人/管理员信息，平台审核）+ 应用审核 + 接口权限审核
   （scope `user_video_publish`）。
+- **个人身份不能入驻（2026-11-29 读官方文档）**：[开发者入驻](https://open.kuaishou.com/platformDocs/newGuide/entry)
+  写明「根据图示完成企业信息、法人信息、管理员信息的填写」，「审核通过后即可进入管理中心创建应用」；
+  入驻页的主体类型单选为「企业 / 个体工商户 / 事业单位 / 党政机关 / 民办非企业 / 社会团体 /
+  律师执业机构 / 基金会 / 其它」（取自开放平台前端，2026-11-29），没有个人。页面上的「身份证」
+  是管理员的实名，不是个人主体。接口权限须在应用详情页单独申请并审核通过，否则用户授权时报
+  `INVALID_SCOPE`（[常见问题](https://open.kuaishou.com/platformDocs/other/commonProblem)）。
+- **与抖音不同**：`/openapi/photo/publish` 是服务端直接发布，不需要用户在 App 里再点一次
+  （[创建视频](https://open.kuaishou.com/platformDocs/openAbility/contentManagement/createAVideo)）。
+  所以有企业或个体工商户主体的话，快手是可以做到全自动发布的平台；个人不行。
 - 凭证：`{"app_id", "app_secret", "refresh_token"}`。
 - 令牌：`access_token` 48 小时；`refresh_token` **一次性**——每次刷新返回新的 refresh_token，
   旧的立即作废。因此 `login` 把新旧两个令牌**一起**写回，并且**只有 `login` 会刷新**：
