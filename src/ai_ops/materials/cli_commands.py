@@ -28,6 +28,17 @@ from .sync import SyncConfig, sync_materials
 materials_app = typer.Typer(help="素材库：手机照片 / 视频 0 步入库（百度网盘）")
 
 
+def _failexit(message: str, code: int = 2) -> SystemExit:
+    """配置类错误：一行说清 + 去哪解决。不打 Usage，不抛栈。
+
+    返回 SystemExit 而不是 typer.Exit：在 `_client()` 这种被命令体调用的辅助函数里
+    raise typer.Exit 会被 click 包成 'Invalid value' + 一整页 Usage 帮助，噪音盖住结论。
+    """
+
+    typer.echo(f"错误：{message}", err=True)
+    return SystemExit(code)
+
+
 def _env_or(value: Any, fallback: str) -> str:
     return str(value or fallback or "").strip()
 
@@ -42,13 +53,13 @@ def _client(settings, *, need_uid: bool) -> BaiduPanClient:
     app_key = _env_or(getattr(settings, "baidu_pan_app_key", ""), "")
     secret_key = _env_or(getattr(settings, "baidu_pan_secret_key", ""), "")
     if not app_key or not secret_key:
-        raise typer.BadParameter(
-            "缺少 BAIDU_PAN_APP_KEY / BAIDU_PAN_SECRET_KEY（百度网盘控制台 → 我的应用）"
+        raise _failexit(
+            "缺少 BAIDU_PAN_APP_KEY / BAIDU_PAN_SECRET_KEY（百度网盘开放平台控制台 → 我的应用）"
         )
     state_dir = _state_dir(settings)
     refresh_token = credentials.load_refresh_token(state_dir)
     if not refresh_token:
-        raise typer.BadParameter("还没有授权：先跑 `ai-ops materials auth` 扫码/输码，再回来")
+        raise _failexit("还没有授权：先跑 `ai-ops materials auth` 扫码/输码，再回来")
     client = BaiduPanClient(
         app_key=app_key,
         secret_key=secret_key,
@@ -64,7 +75,7 @@ def _client(settings, *, need_uid: bool) -> BaiduPanClient:
         scope=tokens.scope,
     )
     if need_uid and not client.user_id:
-        raise typer.BadParameter("缺少 BAIDU_PAN_UID：下载接口必填 user_id（见 SOP §2.3）")
+        raise _failexit("缺少 BAIDU_PAN_UID：下载接口必填 user_id（见 SOP §2.3）")
     return client
 
 
