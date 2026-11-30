@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from contextlib import closing
 from pathlib import Path
@@ -383,7 +384,7 @@ def test_entrypoint_never_logs_database_password():
     env = os.environ.copy()
     env.update({"DATABASE_URL": database_url, "SKIP_MIGRATIONS": "1"})
     result = subprocess.run(
-        ["bash", str(repo_root / "docker-entrypoint.sh"), "true"],
+        [shutil.which("bash") or "bash", "./docker-entrypoint.sh", "true"],
         cwd=repo_root,
         env=env,
         text=True,

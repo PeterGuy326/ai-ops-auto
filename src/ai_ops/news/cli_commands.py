@@ -14,6 +14,24 @@ def show(data):
     typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+@news_app.command("check-writing-samples")
+def check_writing_samples_command(
+    sample: list[Path] = typer.Option(
+        ..., "--sample", exists=True, dir_okay=False, help="代表作全文，每篇传一次"
+    ),
+    draft: Path = typer.Option(..., exists=True, dir_okay=False, help="独立对照稿的初稿全文"),
+    final: Path = typer.Option(..., exists=True, dir_okay=False, help="对应的人工定稿全文"),
+):
+    """在本机核对写作验收样本，输出文件名、非空白字符数和内容哈希。"""
+    from .writing_samples import check_writing_samples
+
+    try:
+        result = check_writing_samples(sample, draft, final)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    show(result)
+
+
 @news_app.command("sync-team")
 def sync_team():
     """将 Orca 工作群及带选题编号的研究交接同步到本机内容平台。"""

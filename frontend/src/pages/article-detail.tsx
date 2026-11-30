@@ -63,7 +63,7 @@ function DraftEditor({ article, finish }: { article: Article; finish: (saved: bo
   }
   return <form className="space-y-3" onSubmit={submit}>
     <Label htmlFor="draft-title">标题</Label>
-    <Input id="draftTitle" maxLength={256} required value={title} onChange={e => setTitle(e.target.value)}/>
+    <Input id="draft-title" maxLength={256} required value={title} onChange={e => setTitle(e.target.value)}/>
     <Label htmlFor="draft-body">正文</Label>
     <Textarea id="draft-body" className="min-h-[60vh] font-mono text-sm leading-7" value={body} onChange={e => setBody(e.target.value)}/>
     <QueryError error={save.error}/>

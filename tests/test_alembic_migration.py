@@ -26,6 +26,8 @@ import os
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -52,6 +54,12 @@ def _run_alembic(args: list[str], db_path: Path) -> subprocess.CompletedProcess:
         text=True,
         timeout=60,
     )
+
+
+@contextmanager
+def _open_db(path: Path) -> Iterator[sqlite3.Connection]:
+    with closing(sqlite3.connect(path)) as connection, connection:
+        yield connection
 
 
 @pytest.fixture
@@ -91,7 +99,7 @@ def test_alembic_upgrade_head_on_empty_db(tmp_db: Path) -> None:
     assert tmp_db.exists(), "upgrade head 后 sqlite 文件应存在"
 
     # 业务核心表必须都有（baseline migration 真生效）
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         tables = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
@@ -174,7 +182,7 @@ def test_publish_job_has_superseded_by_column_after_migration(tmp_db: Path) -> N
     result = _run_alembic(["upgrade", "head"], tmp_db)
     assert result.returncode == 0, f"upgrade 失败: {result.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         cols = [row[1] for row in conn.execute("PRAGMA table_info('publish_jobs')")]
 
     assert "superseded_by_job_id" in cols, (
@@ -392,7 +400,7 @@ def test_agent_contract_schema_and_constraints_after_migration(tmp_db: Path) -> 
     result = _run_alembic(["upgrade", "head"], tmp_db)
     assert result.returncode == 0, f"upgrade 失败: {result.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         plan_cols = {row[1]: row for row in conn.execute("PRAGMA table_info('publication_plans')")}
         approval_cols = {
             row[1]: row for row in conn.execute("PRAGMA table_info('approval_requests')")
@@ -479,7 +487,7 @@ def test_durable_metrics_task_schema_matches_runtime_contract(tmp_db: Path) -> N
     result = _run_alembic(["upgrade", "head"], tmp_db)
     assert result.returncode == 0, f"upgrade 失败: {result.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         task_columns = {
             row[1]: row for row in conn.execute("PRAGMA table_info('metrics_collection_tasks')")
         }
@@ -589,7 +597,7 @@ def test_durable_metrics_migration_preserves_existing_evidence(tmp_db: Path) -> 
     before = _run_alembic(["upgrade", "d4e8a1c7b5f2"], tmp_db)
     assert before.returncode == 0, f"e8 前迁移失败: {before.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         _, _, job_id = _insert_legacy_job(conn)
         legacy_metric_id = conn.execute(
             """
@@ -615,7 +623,7 @@ def test_durable_metrics_migration_preserves_existing_evidence(tmp_db: Path) -> 
     upgraded = _run_alembic(["upgrade", "head"], tmp_db)
     assert upgraded.returncode == 0, f"e8 迁移失败: {upgraded.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         row = conn.execute(
             """
             SELECT job_id, collection_task_id, likes, comments, shares, views, raw, source
@@ -700,7 +708,7 @@ def test_durable_metrics_task_checks_reject_impossible_states(tmp_db: Path) -> N
         },
     )
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         _, _, job_id = _insert_legacy_job(conn)
         for overrides in invalid_states:
             with pytest.raises(sqlite3.IntegrityError):
@@ -727,7 +735,7 @@ def test_metrics_evidence_owner_source_and_cross_job_constraints(tmp_db: Path) -
     result = _run_alembic(["upgrade", "head"], tmp_db)
     assert result.returncode == 0, f"upgrade 失败: {result.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         _, _, first_job_id = _insert_legacy_job(conn)
         second_job_id = conn.execute(
@@ -823,7 +831,7 @@ def test_metrics_evidence_owner_source_and_cross_job_constraints(tmp_db: Path) -
 def test_legacy_job_upgrade_and_contract_idempotency_constraints(tmp_db: Path) -> None:
     before = _run_alembic(["upgrade", "f1c3b8a7d2e4"], tmp_db)
     assert before.returncode == 0, f"契约前迁移失败: {before.stderr}"
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         article_id, account_id, legacy_job_id = _insert_legacy_job(conn)
 
     upgraded = _run_alembic(["upgrade", "head"], tmp_db)
@@ -832,7 +840,7 @@ def test_legacy_job_upgrade_and_contract_idempotency_constraints(tmp_db: Path) -
     now = "2026-08-11 00:00:00"
     digest = "a" * 64
     targets = json.dumps([{"account_id": account_id, "platform": "zhihu"}])
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         legacy_plan_id = conn.execute(
             "SELECT plan_id FROM publish_jobs WHERE id = ?",
             (legacy_job_id,),
@@ -1048,7 +1056,7 @@ def test_contract_job_planned_time_is_backfilled_and_legacy_jobs_stay_compatible
 
     now = "2026-08-11 00:00:00"
     digest = "e" * 64
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         article_id, account_id, legacy_job_id = _insert_legacy_job(conn)
         plan_id = conn.execute(
             """
@@ -1098,7 +1106,7 @@ def test_contract_job_planned_time_is_backfilled_and_legacy_jobs_stay_compatible
     upgraded = _run_alembic(["upgrade", "head"], tmp_db)
     assert upgraded.returncode == 0, f"planned time migration 失败: {upgraded.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         rows = conn.execute(
             """
             SELECT id, approved_planned_for, scheduled_at
@@ -1126,7 +1134,7 @@ def test_contract_job_planned_time_is_backfilled_and_legacy_jobs_stay_compatible
 
     downgraded = _run_alembic(["downgrade", "a2f7c9e4d1b6"], tmp_db)
     assert downgraded.returncode == 0, f"planned time downgrade 失败: {downgraded.stderr}"
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info('publish_jobs')")}
         assert "approved_planned_for" not in columns
         assert (
@@ -1145,7 +1153,7 @@ def test_asset_vault_metadata_and_content_snapshot_upgrade_downgrade(
 
     before = _run_alembic(["upgrade", "f1c3b8a7d2e4"], tmp_db)
     assert before.returncode == 0, f"契约前迁移失败: {before.stderr}"
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         article_id, account_id, _ = _insert_legacy_job(conn)
         asset_id = _insert_legacy_asset(conn, article_id)
 
@@ -1173,7 +1181,7 @@ def test_asset_vault_metadata_and_content_snapshot_upgrade_downgrade(
             }
         ],
     }
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         # Legacy rows deliberately remain all-NULL until explicitly ingested.
         metadata = conn.execute(
             """
@@ -1253,7 +1261,7 @@ def test_asset_vault_metadata_and_content_snapshot_upgrade_downgrade(
 
     downgraded = _run_alembic(["downgrade", "f1c3b8a7d2e4"], tmp_db)
     assert downgraded.returncode == 0, f"Agent 契约降级失败: {downgraded.stderr}"
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         tables = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
@@ -1290,7 +1298,7 @@ def test_agent_contract_state_constraints_fail_closed(tmp_db: Path) -> None:
 
     now = "2026-08-11 00:00:00"
     digest = "b" * 64
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         article_id, _, _ = _insert_legacy_job(conn)
         plan_ids: list[int] = []
         for state in (
@@ -1384,7 +1392,7 @@ def test_durable_metrics_revision_downgrade_is_data_preserving_and_reversible(
     upgraded = _run_alembic(["upgrade", "head"], tmp_db)
     assert upgraded.returncode == 0, f"upgrade 失败: {upgraded.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         _, _, job_id = _insert_legacy_job(conn)
         task_id = _insert_metrics_task(
@@ -1401,7 +1409,7 @@ def test_durable_metrics_revision_downgrade_is_data_preserving_and_reversible(
     downgraded = _run_alembic(["downgrade", "d4e8a1c7b5f2"], tmp_db)
     assert downgraded.returncode == 0, f"e8 downgrade 失败: {downgraded.stderr}"
 
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         tables = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
@@ -1424,7 +1432,7 @@ def test_durable_metrics_revision_downgrade_is_data_preserving_and_reversible(
 
     reupgraded = _run_alembic(["upgrade", "head"], tmp_db)
     assert reupgraded.returncode == 0, f"e8 re-upgrade 失败: {reupgraded.stderr}"
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         assert conn.execute(
             "SELECT collection_task_id FROM metrics WHERE id = ?",
             (metric_id,),
@@ -1449,7 +1457,7 @@ def test_alembic_downgrade_base_removes_schema(tmp_db: Path) -> None:
     )
 
     # 业务表应全删，只剩 alembic_version
-    with sqlite3.connect(str(tmp_db)) as conn:
+    with _open_db(tmp_db) as conn:
         tables = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
