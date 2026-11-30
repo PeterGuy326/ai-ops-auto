@@ -97,6 +97,7 @@ export type Article = {
   target_platforms: string[];
   scheduled_at: string | null;
   created_at: string;
+  updated_at: string;
   extra: {
     _tech_news?: { package?: string; edition?: string; source_url?: string; github_target?: string };
     platform_archive?: { account: string; kind: string; url?: string; creator_url?: string; wx_id?: string; private?: boolean; summary?: string; date?: string };
@@ -114,6 +115,7 @@ export type ArticleDetail = Article & {
 }
 
 export type VoiceSource = { file: string; characters: number; content_sha256: string }
+export type ProjectPlan = {id:number; article_id:number; title:string; state:string; planned_for:string; account_ids:number[]}
 export type WritingVoice = { version: string; name: string; rules: string; sources: VoiceSource[] }
 type Manuscript = { title: string; body: string }
 export type EditionPlatform = "zhihu" | "toutiao" | "wechat_mp"
@@ -353,7 +355,7 @@ export const api = {
     request<{saved: boolean}>(`/articles/${id}/editorial/archive-body`, { method: "PUT", body: JSON.stringify({ updated_at, body }) }),
   saveVoice: (voice: Omit<WritingVoice, "version">, topic: number) => post<WritingVoice>("/news/writing-voices?topic_id=" + topic, voice),
   editorial: (id: number) => request<Editorial>(`/articles/${id}/editorial`),
-  projectPlans: (id: number) => request<{id:number; article_id:number; title:string; state:string; planned_for:string; account_ids:number[]}[]>("/topics/"+id+"/publication-plans"),
+  projectPlans: (id: number) => request<ProjectPlan[]>("/topics/"+id+"/publication-plans"),
   editionApprovals: (id: number) => request<{id: string; state: string; plan_id: string}[]>(`/articles/${id}/editorial/approvals`),
   polish: (id: number, updated_at: string, voice: string) =>
     post<Editorial>(`/articles/${id}/editorial/polish`, { updated_at, voice }),

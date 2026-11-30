@@ -5,6 +5,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 // 页面按路由懒加载：首页带 recharts、详情页带 react-markdown，列表页都不需要。
 const pages = {
+  settings: lazy(() => import("@/pages/project-settings")),
+  tools: lazy(() => import("@/pages/tools")),
   plans: lazy(() => import("@/pages/project-plans")),
   workspace: lazy(() => import("@/pages/workspace")),
   dashboard: lazy(() => import("@/pages/dashboard")),
@@ -42,6 +44,8 @@ export default function App() {
     <Routes>
       <Route path="/" element={<MainLayout />}>
         <Route index element={<Navigate to="/workspace" replace />} />
+        <Route path="settings" element={<Lazy page={pages.settings} />} />
+        <Route path="tools" element={<Lazy page={pages.tools} />} />
         <Route path="reviews" element={<Lazy page={pages.plans} />} />
         <Route path="calendar" element={<Lazy page={pages.plans} />} />
         <Route path="workspace" element={<Lazy page={pages.workspace} />} />

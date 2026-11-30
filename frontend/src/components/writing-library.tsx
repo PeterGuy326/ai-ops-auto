@@ -1,3 +1,4 @@
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -69,7 +70,7 @@ function VoiceForm({ articles, voices, topicId }: { topicId: number; articles: A
   </fieldset>
 }
 
-function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?: number | null }) {
+export function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?: number | null }) {
   const navigate = useNavigate()
   const client = useQueryClient()
   const [topic, setTopic] = useState(String(topicId ?? topics[0]?.id ?? ""))
@@ -94,12 +95,11 @@ function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?: number
 export function WritingLibrary({ articles, topics, topicId }: { articles: Article[]; topics: Topic[]; topicId?: number | null }) {
   const [tab, setTab] = useState<"voice" | "draft" | null>(null)
   const voices = useQuery({ queryKey: ["voices", topicId], queryFn: () => api.voices(topicId!), enabled: tab === "voice" && !!topicId })
-  return <div className="space-y-4">
-    <div className="flex gap-2"><Button aria-expanded={tab === "draft"} onClick={() => setTab(tab === "draft" ? null : "draft")}>新建原稿</Button>
-      <Button variant="outline" disabled={!topicId} title={topicId ? undefined : "先选择创作项目"} aria-expanded={tab === "voice"} onClick={() => setTab(tab === "voice" ? null : "voice")}>个人文风档案</Button></div>
-    {tab && <div className="max-w-3xl rounded-lg border bg-card p-5">
-      {tab === "draft" ? <ManuscriptForm topics={topics} topicId={topicId}/> : <>
-        <QueryError error={voices.error}/><VoiceForm topicId={topicId!} articles={articles} voices={voices.data ?? []}/></>}
-    </div>}
-  </div>
+  return <div className="actions"><Button variant="outline" disabled={!topicId} onClick={()=>setTab("voice")}>个人文风档案</Button>
+    <Button onClick={()=>setTab("draft")}>新建稿件</Button>
+    <Dialog open={tab!==null} onOpenChange={next=>{if(!next)setTab(null)}}><DialogContent className="studio-dialog" aria-describedby={undefined}>
+      <DialogTitle>{tab==="draft"?"新建稿件":"个人文风档案"}</DialogTitle>
+      {tab==="draft" ? <ManuscriptForm topics={topics} topicId={topicId}/> : tab==="voice" && topicId && <>
+        <QueryError error={voices.error}/><VoiceForm topicId={topicId} articles={articles} voices={voices.data ?? []}/></>}
+    </DialogContent></Dialog></div>
 }

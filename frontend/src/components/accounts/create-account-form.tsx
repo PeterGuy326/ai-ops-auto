@@ -24,10 +24,12 @@ const PLATFORMS = Object.entries(platformNames).map(([value, label]) => ({value,
 export function CreateAccountForm({
   defaultTopicId,
   loginPlatform,
+  browserLogin = false,
   onCreated,
   onCancel,
 }: {
   defaultTopicId?: number | null
+  browserLogin?: boolean
   loginPlatform?: string
   onCreated?: (id: number) => void
   onCancel?: () => void
@@ -109,7 +111,7 @@ export function CreateAccountForm({
       </div>
       <div className="space-y-2">
         <Label htmlFor="account-topic">
-          所属专题 * <span className="text-muted-foreground text-xs">（required）</span>
+          所属项目 *
         </Label>
         <Select disabled={!!defaultTopicId} value={topicId} onValueChange={setTopicId}>
           <SelectTrigger id="account-topic" className="w-full">
@@ -159,7 +161,7 @@ export function CreateAccountForm({
           </Button>
         )}
         <Button type="submit" disabled={mut.isPending}>
-          {mut.isPending ? "登记中…" : loginPlatform ? "登记并打开登录窗口" : "创建账号"}
+          {mut.isPending ? "登记中…" : browserLogin ? "登记并打开登录窗口" : "创建账号"}
         </Button>
       </div>
     </form>

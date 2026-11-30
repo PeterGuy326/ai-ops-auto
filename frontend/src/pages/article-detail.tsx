@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { creatorChannel } from "@/lib/creator-channels"
 import { QueryError } from "@/components/query-error"
 import { PlatformWorkLinks } from "@/components/platform-work-links"
+import { StudioEditor } from "@/components/studio-editor"
 import { ManuscriptWorkbench } from "@/components/manuscript-workbench"
 
 const isLocalDraft = (article: Article) => article.status === "draft" && !article.extra?.platform_archive
@@ -298,7 +299,11 @@ export default function ArticleDetail() {
     params.set("topic", String(result.data.topic_id))
     return <Navigate replace to={"/articles/"+id+"?"+params.toString()}/>
   }
-  const back = `/articles${search}`
+  if (result.data && params.has("review")) return <Navigate replace to={"/reviews?"+params.toString()}/>
+  if (result.data && isLocalDraft(result.data) && ["image_text","long_article"].includes(result.data.content_type) && params.get("view")!=="detail"){
+    return <StudioEditor key={id} article={result.data}/>
+  }
+  const back = "/articles"+(result.data ? "?topic="+result.data.topic_id : search)
   return <section className="mx-auto max-w-6xl space-y-6">
     <Link className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground" to={back}>
       <ArrowLeft className="size-4"/>返回文章库

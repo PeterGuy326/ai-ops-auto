@@ -34,6 +34,7 @@ function Proposal({ article, state, update }: WorkProps) {
 function Master({ article, state, update, voices }: WorkProps & { voices: WritingVoice[] }) {
   const [chosenVoice, choose] = useState("")
   const voice = chosenVoice || state.proposal?.voice || voices[0]?.version || ""
+  const profile = voices.find(v=>v.version===voice)
   const polish = useMutation({ mutationFn: () => api.polish(article.id, state.updated_at, voice), onSuccess: update })
   const manual = useMutation({ mutationFn: () => api.finalize(article.id, state.updated_at, article.title, article.body), onSuccess: update })
   const [platforms, setPlatforms] = useState<EditionPlatform[]>(["wechat_mp"])
@@ -44,6 +45,8 @@ function Master({ article, state, update, voices }: WorkProps & { voices: Writin
   const ids = state.final ? state.editions?.[state.final] : undefined
   const busy = polish.isPending || editions.isPending || manual.isPending || upload.isPending
   return <div className="space-y-4">
+    {profile && <div><span className="voice-name">{profile.name}</span><h3 className="small-heading">{profile.sources.length} 篇代表作</h3><ul className="sample-list list-disc">{profile.sources.map((s,i)=><li key={i}>{s.file}</li>)}</ul>
+      <div className="divider"/><h3 className="small-heading">编辑规则</h3><p className="meta whitespace-pre-wrap">{profile.rules}</p></div>}
     {article.status === "draft" && (voices.length ? <div className="flex flex-wrap items-end gap-2">
       <div className="space-y-1"><Label htmlFor="polish-voice">文风版本</Label>
         <select id="polish-voice" className="block rounded-md border bg-background p-2" value={voice} onChange={e => choose(e.target.value)}>
@@ -109,7 +112,7 @@ export function ManuscriptWorkbench({ article }: { article: ArticleDetail }) {
     void client.invalidateQueries({ queryKey: ["articles"] })
   }
   if (!archive && article.status !== "draft" && !state.data?.parent && !state.data?.final) return null
-  return <Card><CardHeader><CardTitle>{archive ? "归档正文" : state.data?.parent ? "平台稿来源" : "文风润色"}</CardTitle></CardHeader>
+  return <Card><CardHeader><CardTitle>{archive ? "归档正文" : state.data?.parent ? "平台稿来源" : "项目文风"}</CardTitle></CardHeader>
     <CardContent><QueryError error={state.error || voices.error}/>
       {state.data && (archive ? <ArchiveForm article={article} initial={state.data.archive_body ?? ""}/> : state.data.parent ?
         <EditionSource key={state.data.updated_at} article={article} state={state.data} update={update}/>

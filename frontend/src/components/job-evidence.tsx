@@ -9,8 +9,8 @@ import { Textarea } from "@/components/ui/textarea"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { QueryError } from "@/components/query-error"
 
-export const evidenceLabels: Record<string, string> = { draft: "平台草稿", submitted: "平台已接收", in_review: "平台审核中", public: "已公开",
-  rejected: "平台拒绝", unconfirmed: "待核对", missing: "尚无任务", queued: "待采集", claimed: "采集中", succeeded: "已采集", failed: "采集失败" }
+import { evidenceLabels } from "@/lib/publication-labels"
+
 const windows: Record<number, string> = { 3600: "1 小时", 86400: "24 小时", 604800: "7 天" }
 
 export function JobEvidencePanel({ id, revision }: { id: number; revision?: string }) {
@@ -36,7 +36,7 @@ export function JobEvidencePanel({ id, revision }: { id: number; revision?: stri
       {report.error && !(report.error === "unknown" && report.visibility !== "unconfirmed") && <p role="status">{report.error}</p>}
       {report.outcome_uncertain && report.visibility === "unconfirmed" && <p>提交结果未知，请先到本人账号核对作品。</p>}
       <ul className="divide-y">{report.windows.map(w => <li key={w.seconds} className="py-2">
-        <b>{windows[w.seconds] ?? w.seconds + " 秒"}</b> · {w.status === "queued" && w.due_at && Date.parse(w.due_at+"Z") > Date.now() ? "未到采集时间" : evidenceLabels[w.status] ?? w.status} {w.counts ? "·" : ""} {w.counts
+        <b>{windows[w.seconds] ?? w.seconds + " 秒"}</b> · {w.status === "queued" && w.due_at && Date.parse(w.due_at+"Z") > evidence.dataUpdatedAt ? "未到采集时间" : evidenceLabels[w.status] ?? w.status} {w.counts ? "·" : ""} {w.counts
           ? "阅读 " + w.counts.views + "，赞 " + w.counts.likes + "，评论 " + w.counts.comments + "，分享 " + w.counts.shares
           : w.status === "missing" ? "" : w.reason || "等待采集结果"}
         {w.due_at && <div>计划采集 · {new Date(w.due_at+"Z").toLocaleString()}</div>}
