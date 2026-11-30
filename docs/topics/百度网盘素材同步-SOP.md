@@ -196,7 +196,7 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 
 ## 6. 素材库与自动剪辑
 
-- 落盘：`data/materials/<yyyy-mm>/<fs_id>-<原文件名>`，只本地、gitignore。
+- 落盘：`data/materials/<yyyy-mm>/<fs_id>/<原文件名>`（`yyyy-mm` 取 `server_ctime`），只本地、gitignore。
 - 每条素材记：`fs_id`、源路径、大小、拍摄时间（本地读）、时长、宽高、来源=`baidu_pan`、
   同步时间、对应的 vlog 项目（可为空）。
 - 拍摄时间/地点在**下载后本地读**（§2.1 已说明 API 不返回 EXIF），按天聚合后才能做「一天一卷」。
@@ -245,13 +245,40 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 - 查询用户身份信息及 VIP 权限：<https://pan.baidu.com/union/doc/基础网盘服务/获取用户信息/查询用户身份信息及vip权限/>
 - 错误码：<https://pan.baidu.com/union/doc/平台简介/错误码/>
 
-## 10. 待办 / 待实测
+## 10. 落地状态（代码已合并）
+
+```text
+src/ai_ops/materials/
+├── baidu_pan.py     # HTTP 层：设备码授权、imagelist/videolist/recentlist、dlink、断点下载
+├── credentials.py   # refresh_token → data/materials/.state/baidu_pan.token.json（0600）
+├── state.py         # fs_id 去重集合 + 每条素材记录 + 频控窗口（原子落盘）
+├── sync.py          # 一次同步的编排：目录隔离、频控即停、大小校验、断点续传
+└── cli_commands.py  # ai-ops materials auth / status / list / sync
+```
+
+| 命令 | 干什么 | 退出码 |
+|---|---|---|
+| `ai-ops materials auth` | 设备码授权：打印扫码链接 + 用户码，成功后写 refresh_token | 0 / 1 / 2 |
+| `ai-ops materials status [--json]` | 已同步条数、是否在频控窗口、配额档位、同步目录 | 0 |
+| `ai-ops materials list [--path P] [--json]` | **只列不下载**，用来验证目录授权通没通 | 0；20011 → 2；频控 → 3 |
+| `ai-ops materials sync [--dry-run] [--json]` | 拉增量 → 下载到 `data/materials/` → 登记 | 0；全失败 → 1；频控 → 0 且报告 `stopped_early` |
+
+落盘布局：
+
+```text
+data/materials/
+├── .state/state.json                      # fs_id 去重 + 记录 + 频控窗口
+├── .state/baidu_pan.token.json            # 0600，不进 .env
+├── 2023-11/0000000011/a.jpg               # 按 server_ctime 分月，按 fs_id 分目录
+├── _staging/000000000012.part             # 下载中（断点续传）
+└── _quarantine/000000000013.part          # 大小对不上，人工看
+```
+
+## 11. 待办 / 待实测
 
 1. **[阻塞] 确认 UID 来源**：下载接口必填 `user_id`，`iotqueryuinfo` 只返回 VIP 状态，需找到官方 UID 接口。
 2. **[阻塞] 目录授权实测**：授权相册目录后，`recentlist` / `imagelist` 能否列到相册目录（否则 `20011`）。
 3. `method=download` 与「查询文件信息 + `dlink=1`」两种取 `dlink` 的方式，选一个实测通过的。
 4. 大视频（>50 MB）`Range` 断点续传真实表现与耗时。
 5. 百度网盘 App「相册自动备份」完成后，开放平台列表可见的**延迟**（上传完成 ≠ 立刻可列）。
-6. 落地：`src/ai_ops/materials/baidu_pan.py`（授权 + 列表 + 下载 + 增量），
-   采集器接口与 #29 统一为 `async def collect(since) -> list[Record]`。
 7. 工作台「素材」页：来源、最近同步、新增数量、失败 errno、配额余量（10 次/小时）。

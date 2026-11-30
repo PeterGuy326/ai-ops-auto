@@ -182,6 +182,21 @@ API version、platform、namespaced kind、metrics 与 exact renderer 自描述�
 镜像和浏览器 persistent profile 是部署机上的独立敏感状态，只受目录/文件权限与主机隔离保护，
 不会被 `FERNET_KEY` 自动加密。
 
+## 素材入口：百度网盘（只读）
+
+手机的「相册自动备份」由百度网盘 App 负责，平台侧只做**读**：列目录、取 dlink、下载。
+入口命令是 `ai-ops materials auth / status / list / sync`，实现在 `src/ai_ops/materials/`，
+契约与平台限制见 [百度网盘素材同步 SOP](topics/百度网盘素材同步-SOP.md)。
+
+不变量：
+
+1. `BaiduPanClient` 没有删除 / 移动 / 重命名 / 上传方法，有测试钉死。
+2. 增量只靠本地 `fs_id` 集合（开放平台的列表接口没有时间过滤参数）；状态文件损坏时**报错而不是重置**，
+   否则等价于整库重下，会打爆 10 次/小时的配额。
+3. 列表 md5 是云端哈希不可校验，下载完整性只比 `size`，对不上进 `data/materials/_quarantine/`。
+4. 频控（20012 / 31034）立刻停本轮且不把已列条目记为已见，下轮续跑。
+5. `refresh_token` 等同账号会话，写在 `data/materials/.state/baidu_pan.token.json`（0600），不进 `.env`。
+
 ## 指标闭环的现实边界
 
 理想闭环是：

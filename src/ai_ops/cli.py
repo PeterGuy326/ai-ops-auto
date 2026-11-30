@@ -12,6 +12,7 @@ import typer
 
 from .agent_contract.cli_commands import agent_app
 from .jobhunt.cli_commands import jobhunt_app
+from .materials.cli_commands import materials_app
 from .news.cli_commands import news_app
 from .plugin_commands import plugin_app
 from .reports.cli_commands import report_app
@@ -347,6 +348,9 @@ app.add_typer(agent_app, name="agent")
 
 # 第三方 Publisher 插件：metadata-only inventory + 显式 allowlist validation。
 app.add_typer(plugin_app, name="plugins")
+
+# 素材库：手机照片 / 视频 0 步入库（百度网盘相册同步）
+app.add_typer(materials_app, name="materials")
 
 
 def main() -> None:

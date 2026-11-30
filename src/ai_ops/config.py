@@ -552,6 +552,18 @@ class Settings(BaseSettings):
         ge=1,
         le=100 * 1024 * 1024 * 1024,
     )
+    # ====== 素材库：百度网盘相册同步（docs/topics/百度网盘素材同步-SOP.md）======
+    # AppKey / SecretKey 是不可再生的应用凭证；refresh_token 属于账号会话，
+    # 走完设备码授权后写入 data/materials/.state/baidu_pan.token.json（0600），不进 .env。
+    baidu_pan_app_key: str = ""
+    baidu_pan_secret_key: str = ""
+    baidu_pan_app_id: str = ""
+    baidu_pan_uid: str = ""
+    # 只同步这里列出的相册目录（绝对路径、逗号分隔）；空 = 不跑同步。
+    # 不列全局扫描：应用默认只对 /apps/{应用名} 有权限，其余目录必须在控制台追加目录授权。
+    baidu_pan_source_dirs: str = ""
+    baidu_pan_app_reviewed: bool = False
+
     # Manual Agent metrics reads run outside the database transaction.  Bound
     # them below a durable operation lease so cancellation/crash recovery can
     # safely reclaim the same idempotency key.
