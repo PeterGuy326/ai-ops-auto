@@ -180,3 +180,14 @@ def test_sync_without_source_dirs_refuses(patched_settings, tmp_path):
     result = runner.invoke(cli.app, ["materials", "sync"])
     assert result.exit_code == 2
     assert "BAIDU_PAN_SOURCE_DIRS" in result.output
+
+
+def test_config_errors_are_one_line_without_usage_noise(patched_settings, tmp_path):
+    """配置类错误只该给一行结论 + 去哪解决；带一页 Usage 会把人推回「看不懂」。"""
+
+    patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM")
+    result = runner.invoke(cli.app, ["materials", "sync"])
+    assert result.exit_code == 2
+    assert "还没有授权" in result.output
+    assert "Usage:" not in result.output
+    assert "Invalid value" not in result.output
