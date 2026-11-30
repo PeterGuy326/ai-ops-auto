@@ -33,6 +33,8 @@ import { CategoryBadge } from "@/components/topics/category-badge"
 import { CreateAccountForm } from "@/components/accounts/create-account-form"
 import { categoryIndicatorClass } from "@/lib/topic-utils"
 import { QueryError } from "@/components/query-error"
+import { ArticleCover } from "@/components/article-cover"
+import { hasCover } from "@/lib/article-labels"
 
 const HEALTH_VARIANT: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
   healthy: "default",
@@ -303,7 +305,10 @@ function ArticlesTab({ topicId }: { topicId: number }) {
                 <TableRow key={a.id}>
                   <TableCell className="font-mono text-xs">{a.id}</TableCell>
                   <TableCell className="max-w-md truncate font-medium">
-                    {a.title}
+                    <Link to={`/articles/${a.id}?topic=${topicId}`} className="flex items-center gap-3 hover:underline">
+                      {hasCover(a) && <ArticleCover id={a.id} title={a.title} className="aspect-video w-20 shrink-0 rounded"/>}
+                      <span className="truncate">{a.title}</span>
+                    </Link>
                   </TableCell>
                   <TableCell>
                     <Badge variant="outline">{a.content_type}</Badge>

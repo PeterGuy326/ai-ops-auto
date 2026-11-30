@@ -39,6 +39,7 @@ export const CATEGORY_ACCENT_CLASS: Record<TopicCategory, string> = {
 
 export function categoryLabel(c?: string | null): string {
   if (!c) return "未分类"
+  if (c === "backfill") return "归档"
   return CATEGORY_LABEL[c as TopicCategory] ?? c
 }
 
