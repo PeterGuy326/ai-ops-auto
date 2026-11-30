@@ -36,20 +36,20 @@ class Editions(BaseModel):
     cards: list[Card] = Field(min_length=3, max_length=6)
 
 
-async def structured(model, system, payload):
-    driver = PiDriver()
+async def structured(model, system, payload, *, driver=None, **options):
+    driver = driver or PiDriver()
     prompt = json.dumps(payload, ensure_ascii=False)
     schema = json.dumps(model.model_json_schema(), ensure_ascii=False)
     system += "\n仅返回符合以下 schema 的 JSON：" + schema
     for attempt in range(2):
-        raw = await driver.complete(system, prompt)
+        raw = await driver.complete(system, prompt, **options)
         if raw.startswith("```"):
             raw = raw.partition("\n")[2].removesuffix("```").strip()
         try:
             return model.model_validate_json(raw)
         except ValidationError as exc:
             if attempt:
-                raise ValueError("Pi 输出两次未通过内容格式校验") from None
+                raise ValueError("模型输出两次未通过内容格式校验") from None
             issues = [(e["loc"], e["type"]) for e in exc.errors(include_input=False)]
             prompt += f"\n上一轮字段校验失败，请重新生成完整 JSON，修正 {issues}"
 

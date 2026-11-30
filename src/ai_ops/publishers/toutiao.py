@@ -18,24 +18,24 @@ gh search 多关键词穷尽（toutiao publish/api/skill 等），唯二命中�
 
 凭证格式：与 ZhihuPublisher 相同 ({"cookies": [...]})，cookies 即 Playwright cookies list。
 
-数据回流闭环（Task C, 2026 Q2）：
-  publish 完成已经要 navigate 到作品管理后台抓真链 /item/{id}/，那张
-  .article-card 卡片同时显示 view/comment/like —— 顺手抓出来塞进
-  raw_response["initial_metadata"]，并实现 collect_metrics 复用同一路径，
-  下游 collect_metrics 飞轮（1h/24h/7d）就不用调头条创作中心数据接口
-  （省签名 / 省风控 / 省第三方依赖）。
+提交时只采用本次文章发布请求的成功响应 ID。按该 ID 回读作品卡片，补充作品链接和指标。
 """
 from __future__ import annotations
 
 import asyncio
 import random
 import re
+from importlib.metadata import version
 from urllib.parse import urlsplit, urlunsplit
+from xml.etree import ElementTree
 
-from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
+from ..config import settings
+from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.playwright_factory import get_async_playwright, get_launch_kwargs
-from .base import PublisherBase
+from ..runtime.receipts import write_publish_receipt
+from .base import (AgentContractAssetRule, AgentContractRendererDescriptor,
+                   AgentContractRendererUnavailable, PublisherBase)
 
 
 # ---------------- URL ----------------
@@ -105,14 +105,14 @@ _EXTRACT_CARD_JS = """
     if (matchId) {
         for (const c of cards) {
             const a = c.querySelector('a[href*="/item/"]');
-            if (a && a.href && a.href.indexOf(matchId) >= 0) {
+            if (a && new URL(a.href).pathname.replace(/\/$/, '') === '/item/' + matchId) {
                 card = c;
                 break;
             }
         }
         if (!card) return null;
     } else {
-        card = cards[0];  // publish 路径：作品管理后台时间倒序，第一张即最新
+        card = cards[0];  // 无 ID 的页面探测只用于诊断。
     }
 
     const a = card.querySelector('a[href*="/item/"]');
@@ -152,10 +152,77 @@ _EXTRACT_CARD_JS = """
 """
 
 
+def _publish_request(request):
+    url = urlsplit(request.url)
+    return (request.method == "POST" and url.scheme == "https" and url.netloc == "mp.toutiao.com"
+            and "/article/" in url.path and url.path.rstrip("/").rsplit("/", 1)[-1] in {
+                "publish", "submit", "publish_article", "publish_article_post"})
+
+
+def _receipt_id(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        return None
+    codes = [payload[k] for k in ("code", "err_no", "errno", "errcode") if k in payload]
+    if payload.get("success") is False or any(type(c) is not int or c != 0 for c in codes):
+        return None
+    if not codes and payload.get("message") != "success" and payload.get("success") is not True:
+        return None
+    for field in ("article_id", "pgc_id", "id"):
+        value = payload["data"].get(field)
+        if type(value) in (str, int) and re.fullmatch(r"[1-9][0-9]{0,31}", str(value)):
+            return str(value)
+    return None
+
+
+def _has_counts(metadata):
+    return all(re.search(r"[0-9]", str(metadata.get(field, "")))
+               for field in ("view_count", "comment_count", "like_count", "share_count"))
+
+
+def _body_html(body):
+    import markdown
+    return markdown.markdown(body, extensions=["fenced_code", "tables", "nl2br"])
+
+
 class ToutiaoPublisher(PublisherBase):
     platform = Platform.TOUTIAO
     kind = PublisherKind.SOCIAL_AUTO_UPLOAD  # 复用枚举
     supports_metrics = True
+
+    def __init__(self):
+        if settings.toutiao_exact_publish_enabled:
+            self.agent_contract_renderer_descriptor = AgentContractRendererDescriptor(
+                renderer_id="toutiao.browser.article", platform=self.platform, publisher_kind=self.kind,
+                contract_version="1+markdown-" + version("markdown"), adapter_version="1",
+                asset_rules=(AgentContractAssetRule(asset_type=AssetType.IMAGE, min_count=0, max_count=1),),
+            )
+
+    def render_agent_contract_payload(self, content):
+        if (content.content_type not in (ContentType.IMAGE_TEXT, ContentType.LONG_ARTICLE)
+                or not content.title.strip() or not content.body.strip() or content.videos or content.tags
+                or content.extra or len(content.images) > 1):
+            raise AgentContractRendererUnavailable("头条送审支持文章正文和最多一张封面")
+        html = _body_html(content.body)
+        allowed = {"p", "br", "hr", "strong", "em", "a", "img", "ul", "ol", "li", "blockquote",
+                   "h1", "h2", "h3", "h4", "h5", "h6", "pre", "code", "table", "thead", "tbody",
+                   "tr", "th", "td"}
+        try:
+            elements = ElementTree.fromstring("<article>" + html + "</article>")
+        except ElementTree.ParseError:
+            raise AgentContractRendererUnavailable("头条正文含无法核对的 HTML") from None
+        for node in list(elements.iter())[1:]:
+            attrs = {"a": {"href", "title"}, "img": {"src", "title", "alt"}, "code": {"class"}}.get(node.tag, set())
+            if node.tag not in allowed or node.attrib.keys() - attrs:
+                raise AgentContractRendererUnavailable("头条正文含不支持的标签或属性")
+            for key in ("href", "src"):
+                if key in node.attrib and urlsplit(node.attrib[key]).scheme not in {"https", "http"}:
+                    raise AgentContractRendererUnavailable("正文链接或配图需要完整的 HTTP(S) 地址")
+        return {"title": content.title, "body_html": html, "cover": bool(content.images)}
+
+    def _journal(self, content, result):
+        write_publish_receipt(job_id=content.job_id, operation_id=content.operation_id,
+                              publisher_kind=self.kind.value, result=result)
+        return result
 
     async def login(self, account_id: int, credential: dict) -> bool:
         """有窗口模式打开头条号登录页，等用户扫码完成后从 context 拿 cookies。
@@ -211,8 +278,12 @@ class ToutiaoPublisher(PublisherBase):
         if not cookies:
             return PublishResult(success=False, error="头条凭证缺 cookies")
 
-        async_playwright = get_async_playwright()
-        kwargs = get_launch_kwargs()
+        if content.exact_approval:
+            from playwright.async_api import async_playwright
+            kwargs = {"channel": "chrome", "headless": False}
+        else:
+            async_playwright = get_async_playwright()
+            kwargs = get_launch_kwargs()
         result: PublishResult | None = None
 
         try:
@@ -303,12 +374,16 @@ class ToutiaoPublisher(PublisherBase):
             return {"likes": 0, "comments": 0, "shares": 0, "views": 0,
                     "raw": {"error": f"collect_metrics exception: {e}"}}
 
-        if not metadata or not metadata.get("url"):
+        if not post_id or not metadata or not re.fullmatch(
+            r"https://www\.toutiao\.com/item/" + re.escape(str(post_id)) + r"/?(?:\?[^#]*)?", metadata.get("url") or ""
+        ):
             # 没找到匹配卡片
             return {"likes": 0, "comments": 0, "shares": 0, "views": 0,
                     "raw": {"not_found": True, "post_id": post_id,
                             "metadata": metadata or {}}}
 
+        if not _has_counts(metadata):
+            return {"raw": {"error": "头条作品后台缺少部分指标", "post_id": post_id}}
         return {
             "likes": _parse_count(metadata.get("like_count")),
             "comments": _parse_count(metadata.get("comment_count")),
@@ -330,7 +405,8 @@ class ToutiaoPublisher(PublisherBase):
         # markdown 转换 lazy import：声明在 pyproject.toml dependencies，
         # 但万一部署环境漏装，给出清晰错误而不是 import time 直接挂模块
         try:
-            import markdown
+            projection = self.render_agent_contract_payload(content) if content.exact_approval else {
+                "title": content.title, "body_html": _body_html(content.body or ""), "cover": bool(content.images)}
         except ImportError:
             return PublishResult(
                 success=False,
@@ -354,14 +430,11 @@ class ToutiaoPublisher(PublisherBase):
             await _random_delay(1, 2)
         except Exception:
             pass
-        await page.fill(SEL_TITLE_INPUT, content.title)
+        await page.fill(SEL_TITLE_INPUT, projection["title"])
         await _random_delay(3, 5)
 
         # ---- 正文：markdown → HTML → ClipboardEvent paste 进 ProseMirror ----
-        html = markdown.markdown(
-            content.body or "",
-            extensions=["fenced_code", "tables", "nl2br"],
-        )
+        html = projection["body_html"]
         try:
             await self._paste_html_to_prosemirror(page, html)
         except Exception as e:
@@ -371,10 +444,20 @@ class ToutiaoPublisher(PublisherBase):
         # ---- 封面（图文必备）----
         if content.images:
             ok = await self._upload_cover_via_drawer(page, content.images[0])
-            if not ok:
-                # 封面失败不直接 abort——头条允许无封面发布，记录到 raw_response 让上层观察
-                pass
+            if not ok and content.exact_approval:
+                return PublishResult(success=False, retryable=False, error="获批封面未能上传")
             await _random_delay(2, 3)
+
+        if content.exact_approval:
+            matches = await page.evaluate("""({title, body_html}) => {
+                const expected = document.createElement('div');
+                expected.innerHTML = body_html;
+                const editor = document.querySelector('.ProseMirror');
+                return document.querySelector('textarea')?.value === title &&
+                    editor?.innerHTML === expected.innerHTML;
+            }""", projection)
+            if matches is not True:
+                return PublishResult(success=False, retryable=False, error="头条编辑器内容与获批稿不一致")
 
         # ---- 发布第一步：进预览页 ----
         try:
@@ -403,22 +486,40 @@ class ToutiaoPublisher(PublisherBase):
             )
 
         url_before = page.url
+        accepted = None
         # 「确认发布」是远端写边界；按钮调用后，即便 Playwright 抛错，
         # 平台也可能已经接收请求，必须禁止 fallback/retry。
         try:
-            await final_btn.click()
-            await _random_delay(5, 8)
+            # Only consider a publish POST initiated during this final submission.
+            requests = set()
+            def track(request):
+                if _publish_request(request):
+                    requests.add(request)
+            page.on("request", track)
+            try:
+                async with page.expect_response(lambda r: r.request in requests, timeout=15000) as pending:
+                    self._journal(content, PublishResult(success=False, retryable=False,
+                                  outcome_uncertain=True, error="头条提交中，等待平台回执",
+                                  raw_response={"write_started": True}))
+                    await final_btn.click()
+                response = await pending.value
+                post_id = _receipt_id(await response.json()) if response.ok else None
+            finally:
+                page.remove_listener("request", track)
+            if post_id:
+                accepted = self._journal(content, PublishResult(success=True, effect_applied=True, retryable=False,
+                              platform_post_id=post_id, raw_response={"stage": "submitted", "write_started": True}))
             url_after = page.url
 
             # 闭环关键：跳到作品管理后台抓真实 /item/{id}/ 链接 + 互动指标快照
-            metadata = await self._fetch_post_metadata(page)
+            metadata = await self._fetch_post_metadata(page, match_post_id=post_id) if post_id else None
             real_url = metadata.get("url") if metadata else None
             public_match = re.fullmatch(
                 r"https://www\.toutiao\.com/item/(\d+)/?(?:\?[^#]*)?",
                 real_url or "",
             )
             safe_final_url = self._safe_observation_url(url_after)
-            if public_match is None:
+            if not post_id:
                 return PublishResult(
                     success=False,
                     effect_applied=False,
@@ -433,8 +534,8 @@ class ToutiaoPublisher(PublisherBase):
                         "write_started": True,
                     },
                 )
-            post_id = public_match.group(1)
-            normalized_url = f"https://www.toutiao.com/item/{post_id}/"
+            matched = public_match is not None and public_match.group(1) == post_id
+            normalized_url = f"https://www.toutiao.com/item/{post_id}/" if matched else None
 
             return PublishResult(
                 success=True,
@@ -445,20 +546,23 @@ class ToutiaoPublisher(PublisherBase):
                 raw_response={
                     "final_url": safe_final_url,
                     "real_url": normalized_url,
-                    "url_resolved_from_backend": True,
+                    "url_resolved_from_backend": matched,
+                    "stage": "submitted",
                     "url_changed": url_after != url_before,
-                    "initial_metadata": metadata or {},
+                    "initial_metadata": metadata if matched and _has_counts(metadata) else {},
                     "write_started": True,
                 },
             )
         except Exception as exc:
+            if accepted is not None:
+                return accepted
             return PublishResult(
                 success=False,
                 effect_applied=False,
                 retryable=False,
                 outcome_uncertain=True,
                 error=f"头条确认发布后状态无法确认: {type(exc).__name__}",
-                raw_response={"write_started": True},
+                raw_response={"write_started": True, "url_resolved_from_backend": False, "initial_metadata": {}},
             )
 
     @staticmethod
@@ -475,7 +579,7 @@ class ToutiaoPublisher(PublisherBase):
         """跳到作品管理后台 + 抓 .article-card 上的全字段（真链 + 三个互动数）。
 
         参数：
-          match_post_id: None → 取最新一张卡片（publish 后调用，时间倒序第一张即最新）
+          match_post_id: None → 仅用于诊断列表；发布和指标采集传入回执 ID。
                         非空 → 从所有卡片里按 /item/{id}/ 匹配那张（collect_metrics 调用）
 
         返回 dict 字段（任何字段抓不到时为原始字符串或空串，由 _parse_count 兜底）：
@@ -483,7 +587,7 @@ class ToutiaoPublisher(PublisherBase):
         返回 None：卡片整张找不到 / navigate 失败 / 任意异常。
 
         失败策略：抓不到/找不到/异常 → 返回 None，**不抛**——
-        publish 路径调用方负责降级（fallback 到原 URL），
+        publish 路径保留提交响应的 ID，
         collect 路径调用方负责降级（返回 zeros + raw.not_found）。
         """
         try:

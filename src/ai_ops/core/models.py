@@ -82,6 +82,25 @@ class Article(Base):
     publication_plans: Mapped[list["PublicationPlan"]] = relationship(back_populates="article")
 
 
+class WritingVoice(Base):
+    __tablename__ = "writing_voices"
+
+    version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    rules: Mapped[str] = mapped_column(Text)
+    sources: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class ArticleEditorial(Base):
+    """Private editing history, kept outside the publishable article payload."""
+
+    __tablename__ = "article_editorial"
+
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"), primary_key=True)
+    record: Mapped[dict] = mapped_column(JSON)
+
+
 class Asset(Base):
     __tablename__ = "assets"
     __table_args__ = (
@@ -372,6 +391,20 @@ class PublishJob(Base):
     metrics_collection_tasks: Mapped[list["MetricsCollectionTask"]] = relationship(
         back_populates="job"
     )
+    observations: Mapped[list["PublicationObservation"]] = relationship(order_by="PublicationObservation.id.desc()")
+
+
+class PublicationObservation(Base):
+    """Operator evidence for a specific job, independent of automated receipts."""
+
+    __tablename__ = "publication_observations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("publish_jobs.id"), index=True)
+    visibility: Mapped[str] = mapped_column(String(32))
+    evidence: Mapped[str] = mapped_column(Text)
+    post_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
 class MetricsCollectionTask(Base):

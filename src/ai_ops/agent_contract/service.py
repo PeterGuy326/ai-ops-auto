@@ -748,6 +748,16 @@ class AgentControlPlane:
                     "Only DRAFT content can be planned",
                     status_code=409,
                 )
+            from ..content.manager import cancel_editorial_plans, is_personal_edition
+            if is_personal_edition(session, article.id):
+                # Serialize replacement plans with draft edits and the scheduler's article claim.
+                claimed = session.execute(update(Article).where(
+                    Article.id == article.id, Article.status == ArticleStatus.DRAFT,
+                    Article.updated_at == article.updated_at,
+                ).values(updated_at=Article.updated_at))
+                if claimed.rowcount != 1:
+                    raise AgentContractError("content_changed", "Please reload the current draft", status_code=409)
+                cancel_editorial_plans(session, article.id)
             snapshot = self._article_snapshot(article)
             targets = self._resolve_targets(
                 session,

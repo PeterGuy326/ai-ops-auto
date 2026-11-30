@@ -208,6 +208,7 @@ class Settings(BaseSettings):
     # CLI 是软依赖；启用但未安装时会安全回退到浏览器 Publisher。
     # 默认关闭：0.2.4 只有源码级契约证据，完成专用账号 canary 后再显式开启。
     zhihu_cli_enabled: bool = False
+    toutiao_exact_publish_enabled: bool = False
     zhihu_cli_bin: str = "zhihu"
     zhihu_cli_timeout_seconds: int = Field(default=300, ge=1, le=1800)
     # 上游把登录态固定写在 $HOME/.zhihu-cli。为避免多个账号串号，本项目给

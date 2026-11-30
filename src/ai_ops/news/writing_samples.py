@@ -6,20 +6,24 @@ from pathlib import Path
 import unicodedata
 
 
+def describe_text(name: str, body: str) -> dict:
+    text = unicodedata.normalize("NFC", "".join(body.split()))
+    if not text:
+        raise ValueError(f"{name} 缺少正文")
+    return {
+        "file": name,
+        "characters": len(text),
+        "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+
+
 def _describe(path: Path) -> dict:
     try:
         body = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ValueError(f"{path.name} 需要提供 UTF-8 正文文本") from exc
     # Copies of the same article can have different wrapping, BOM, or line endings.
-    text = unicodedata.normalize("NFC", "".join(body.split()))
-    if not text:
-        raise ValueError(f"{path.name} 缺少正文")
-    return {
-        "file": path.name,
-        "characters": len(text),
-        "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-    }
+    return describe_text(path.name, body)
 
 
 def check_writing_samples(samples: list[Path], draft: Path, final: Path) -> dict:

@@ -10,6 +10,7 @@ import { QueryError } from "@/components/query-error"
 import { ArticleCover } from "@/components/article-cover"
 
 import { PlatformWorkLinks } from "@/components/platform-work-links"
+import { WritingLibrary } from "@/components/writing-library"
 
 export default function Articles() {
   const { topicId } = useTopicFilter()
@@ -32,6 +33,7 @@ export default function Articles() {
       {visible && <span className="text-sm text-muted-foreground">{visible.length} 篇</span>}
       <Link to="/team" className="ml-auto text-sm underline underline-offset-4">查看 AI 商业本体论选题</Link>
     </div>
+    <WritingLibrary articles={articles.data ?? []} topics={topics.data ?? []} topicId={topicId}/>
     <div className="flex flex-wrap gap-2">
       <select aria-label="筛选平台" className="rounded-md border bg-background px-2 py-1 text-sm" value={platform} onChange={e => setPlatform(e.target.value)}>
         <option value="">全部平台</option>{platforms.map(p => <option key={p} value={p}>{platformNames[p] ?? p}</option>)}

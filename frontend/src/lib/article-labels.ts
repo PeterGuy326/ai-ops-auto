@@ -14,6 +14,7 @@ export const typeNames: Record<string, string> = {
 export type ArticleLike = {
   id: number;
   status: string;
+  publication_states?: string[];
   extra?: {
     _tech_news?: { package?: string };
     platform_archive?: { kind?: string; private?: boolean };
@@ -24,6 +25,9 @@ export type ArticleLike = {
 export function articleStatus(article: ArticleLike) {
   const archive = article.extra?.platform_archive
   if (archive?.private) return "仅自己可见"
+  const states: Record<string, string> = { submitted: "平台已接收", public: "已公开", unconfirmed: "待人工核对",
+    rejected: "平台拒绝", in_review: "平台审核中", draft: "平台草稿" }
+  if (article.publication_states?.length) return article.publication_states.map(s => states[s] ?? s).join(" / ")
   if (article.status === "draft") return archive?.kind === "draft" ? "平台草稿" : "本地草稿"
   return statusNames[article.status] ?? article.status
 }

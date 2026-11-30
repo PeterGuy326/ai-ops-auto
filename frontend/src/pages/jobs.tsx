@@ -1,4 +1,6 @@
+import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { JobEvidencePanel } from "@/components/job-evidence"
 import { api } from "@/lib/api"
 import { useTopicFilter } from "@/hooks/use-topic-filter"
 import {
@@ -26,6 +28,7 @@ const STATUS_VARIANT: Record<string, "default" | "secondary" | "outline" | "dest
 }
 
 export default function Jobs() {
+  const [detail, setDetail] = useState<number | null>(null)
   const qc = useQueryClient()
   const { topicId } = useTopicFilter()
   const { data, isLoading, error } = useQuery({
@@ -110,6 +113,7 @@ export default function Jobs() {
                     </TableCell>
                     <TableCell>
                       <div className="flex gap-1">
+                        <Button variant="outline" size="sm" onClick={() => setDetail(j.id)}>核对与复盘</Button>
                         <Button
                           variant="ghost"
                           size="sm"
@@ -137,6 +141,7 @@ export default function Jobs() {
           )}
         </CardContent>
       </Card>
+      {detail !== null && <JobEvidencePanel key={detail} id={detail}/>}
     </div>
   )
 }

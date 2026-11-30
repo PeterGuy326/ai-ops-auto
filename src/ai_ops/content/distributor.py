@@ -284,6 +284,9 @@ def approve(session: Session, article_id: int) -> Article:
     art = session.get(Article, article_id)
     if art is None:
         raise ValueError(f"素材 {article_id} 不存在")
+    from .manager import is_personal_edition
+    if is_personal_edition(session, article_id):
+        raise ValueError("平台稿需通过绑定账号和时间的发布计划审批")
     if art.status != ArticleStatus.DRAFT:
         raise ValueError(f"只有 DRAFT(待审) 可审核通过，当前 {art.status}")
     if isinstance((art.extra or {}).get("_tech_news"), dict):
@@ -317,6 +320,9 @@ def distribute(
     - 分发后素材转 SCHEDULED；真发布由 worker 消费（不在此直发，保留风控闭环）。
     """
     art = session.get(Article, article_id)
+    from .manager import is_personal_edition
+    if is_personal_edition(session, article_id):
+        raise ValueError("平台稿需使用已批准的发布计划排程")
     if art is None:
         raise ValueError(f"素材 {article_id} 不存在")
     if require_ready and art.status != ArticleStatus.READY:

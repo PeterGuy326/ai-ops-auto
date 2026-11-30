@@ -363,12 +363,12 @@ async def test_attached_case_reaches_model_and_only_approved_story_stages(tmp_pa
     p = await workflow.produce(story, style.GENERIC, offer_only=True)
     code = p["code"]
     evidence = tmp_path / "note.md"
-    evidence.write_text("本机两次测试，只记录两次实际结果。")
+    evidence.write_text("本机两次测试，只记录两次实际结果。", encoding="utf-8")
     photo = tmp_path / "test.png"
     Image.new("RGB", (16, 12), "red").save(photo)
     first = workflow.attach_case(code, evidence, photo)
     assert workflow.attach_case(code, evidence, photo) == first
-    evidence.write_text("更换实验")
+    evidence.write_text("更换实验", encoding="utf-8")
     with pytest.raises(ValueError, match="不同"):
         workflow.attach_case(code, evidence, photo)
 

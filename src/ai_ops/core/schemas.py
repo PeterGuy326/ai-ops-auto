@@ -118,6 +118,7 @@ class ArticleOut(ArticleIn):
     updated_at: datetime
     assets: list[AssetRef] = Field(default_factory=list)
     publication_links: list[dict[str, str]] = Field(default_factory=list)
+    publication_states: list[str] = Field(default_factory=list)
 
 
 class AccountIn(BaseModel):

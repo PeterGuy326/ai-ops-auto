@@ -37,7 +37,7 @@ def save(path: Path, data: dict):
 
 
 def load(path: Path):
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def bind_chat(bot: str | None = None, writer: str | None = None):
@@ -335,7 +335,7 @@ async def produce(
         case = source.get("case", {}).get("evidence")
         case_input = directory / "case-input"
         if case_input.exists():
-            case = (case_input / "evidence.md").read_text()
+            case = (case_input / "evidence.md").read_text(encoding="utf-8")
         if copy_file.exists():
             editions = editorial.Editions.model_validate(load(copy_file))
         else:

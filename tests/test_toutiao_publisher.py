@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -214,6 +215,7 @@ def _content(title: str = "头条测试标题", body: str = "正文 **加粗**",
 
 
 def _build_publish_page(*, metadata_dict: dict | None,
+                        receipt_id: str | None = None,
                         publish_url_before: str = "https://mp.toutiao.com/profile_v4/graphic/publish",
                         publish_url_after: str = "https://mp.toutiao.com/profile_v4/graphic/preview?xxx=1"):
     """构造一个能完整跑完 _do_publish 全流程的 mock page。
@@ -226,6 +228,21 @@ def _build_publish_page(*, metadata_dict: dict | None,
     page.click = AsyncMock()
     page.fill = AsyncMock()
     page.evaluate = AsyncMock(return_value=metadata_dict)
+    response = MagicMock(ok=True)
+    response.request.method = "POST"
+    response.request.url = "https://mp.toutiao.com/article/publish"
+    response.json = AsyncMock(return_value={"code": 0, "data": {"article_id": receipt_id}})
+
+    @asynccontextmanager
+    async def expect_response(predicate, timeout):
+        future = asyncio.get_running_loop().create_future()
+        info = MagicMock(value=future)
+        yield info
+        page.on.call_args.args[1](response.request)
+        assert predicate(response)
+        future.set_result(response)
+
+    page.expect_response = expect_response
 
     # 标题 / 发布按钮 / 确认按钮全部返回可点击 mock
     btn = MagicMock()
@@ -265,7 +282,7 @@ def test_do_publish_success_path_uses_real_url_from_metadata():
         "share_count": "12",
         "publish_time": "刚刚",
     }
-    page = _build_publish_page(metadata_dict=meta)
+    page = _build_publish_page(metadata_dict=meta, receipt_id="7350009999988887777")
 
     result: PublishResult = asyncio.run(pub._do_publish(page, _content()))
 
@@ -296,6 +313,25 @@ def test_do_publish_without_receipt_is_unknown_not_false_success():
     assert result.raw_response["initial_metadata"] == {}
 
 
+def test_latest_card_cannot_replace_a_missing_or_different_receipt():
+    post = "7350009999988887777"
+    meta = {"url": "https://www.toutiao.com/item/999/", "view_count": "90"}
+    publisher = ToutiaoPublisher()
+    unknown = asyncio.run(publisher._do_publish(_build_publish_page(metadata_dict=meta), _content()))
+    assert unknown.outcome_uncertain and not unknown.platform_post_id and not unknown.retryable
+    accepted = asyncio.run(publisher._do_publish(_build_publish_page(metadata_dict=meta, receipt_id=post), _content()))
+    assert accepted.success and accepted.platform_post_id == post and accepted.platform_url is None
+    assert accepted.raw_response["initial_metadata"] == {}
+
+
+@pytest.mark.parametrize("data", [
+    {"code": 1, "data": {"article_id": "123"}}, {"code": 0, "data": {"draft_id": "123"}},
+    {"code": 0, "success": False, "data": {"id": "123"}}, {"data": {"id": "123"}},
+])
+def test_conflicting_or_draft_only_toutiao_receipt_never_confirms_publication(data):
+    assert tt._receipt_id(data) is None
+
+
 def test_final_confirm_click_exception_is_unknown_external_effect():
     """确认发布调用后即进入远端不确定区，DOM 异常不得触发自动重试。"""
     pub = ToutiaoPublisher()
@@ -322,7 +358,7 @@ def test_publish_preserves_confirmed_receipt_when_browser_close_fails(monkeypatc
     pub = ToutiaoPublisher()
     post_id = "7350009999988887777"
     page = _build_publish_page(
-        metadata_dict={"url": f"https://www.toutiao.com/item/{post_id}/"}
+        metadata_dict={"url": f"https://www.toutiao.com/item/{post_id}/"}, receipt_id=post_id
     )
     context = MagicMock()
     context.add_cookies = AsyncMock()

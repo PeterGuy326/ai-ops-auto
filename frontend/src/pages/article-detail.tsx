@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { creatorChannel } from "@/lib/creator-channels"
 import { QueryError } from "@/components/query-error"
 import { PlatformWorkLinks } from "@/components/platform-work-links"
+import { ManuscriptWorkbench } from "@/components/manuscript-workbench"
 
 const isLocalDraft = (article: Article) => article.status === "draft" && !article.extra?.platform_archive
 // 封面和正文内嵌图不进素材区：封面在首屏，内嵌图在正文里，同一张图只出现一次。
@@ -54,6 +55,8 @@ function DraftEditor({ article, finish }: { article: Article; finish: (saved: bo
     onSuccess: saved => {
       client.setQueryData(["article", article.id], saved)
       void client.invalidateQueries({ queryKey: ["articles"] })
+      void client.invalidateQueries({ queryKey: ["editorial", article.id] })
+      void client.invalidateQueries({ queryKey: ["edition-approvals", article.id] })
       finish(true)
     },
   })
@@ -222,6 +225,8 @@ function Detail({ article }: { article: Article }) {
       {article.body && <Button variant="outline" onClick={() => void copy(article.body)}>{copied ? <Check/> : <Copy/>}{copied ? "已复制" : "复制正文"}</Button>}
     </div>
     <PlatformWorkLinks article={article} variant="actions"/>
+    {!editing && ["long_article", "image_text"].includes(article.content_type) &&
+      <ManuscriptWorkbench article={article}/>}
 
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
       {(editing || hasBody) && <Card>

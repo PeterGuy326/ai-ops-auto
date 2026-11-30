@@ -24,6 +24,7 @@ Exit codes: 0 = built, 1 = a limit was exceeded or the build failed,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -306,7 +307,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     build.add_argument("--out", required=True, help="输出目录（会写入 video.mp4 / cover.jpg / 投稿清单.md）")
     check = commands.add_parser("check", help="只校验长度限制，不生成任何文件")
     check.add_argument("--script", required=True, help="脚本 JSON")
+    stage = commands.add_parser("stage", help="把已生成的投稿包存为工作台草稿")
+    stage.add_argument("--script", required=True, help="该投稿包使用的脚本 JSON")
+    stage.add_argument("--out", required=True, help="含 video.mp4 与 cover.jpg 的素材导入目录")
+    stage.add_argument("--topic", required=True, type=int, help="工作台专题 ID")
     return parser.parse_args(argv)
+
+
+def stage_pack(script, out, topic):
+    from ai_ops.agent_contract.client import AgentContractClient, DEFAULT_AGENT_API_URL
+    from ai_ops.agent_contract.digest import canonical_sha256
+    from ai_ops.agent_contract.schemas import StageContentRequest
+
+    assets, hashes = [], []
+    for filename, kind in (("video.mp4", "video"), ("cover.jpg", "image")):
+        path = out / filename
+        with path.open("rb") as stream:
+            if path.stat().st_size == 0:
+                raise ValueError(f"{filename} 是空文件")
+            hashes.append(hashlib.file_digest(stream, "sha256").hexdigest())
+        assets.append({"asset_type": kind, "source": "external_tool", "local_path": str(path),
+                       "meta": {"role": "cover" if kind == "image" else "video"}})
+    request = StageContentRequest(topic_id=topic, title=script["title"], body=script["desc"], content_type="video",
+                                  target_platforms=["bilibili"], assets=assets,
+                                  extra={"tags": script["tags"], "bilibili_tid": int(script["tid"])})
+    key = canonical_sha256({"request": request.model_dump(mode="json"), "files": hashes})
+    with AgentContractClient(base_url=os.environ.get("AI_OPS_URL", DEFAULT_AGENT_API_URL),
+                             token=os.environ.get("AI_OPS_TOKEN", "")) as client:
+        return client.stage_content(request, "bili-pack-" + key)
 
 
 def load_script(path: str) -> dict:
@@ -344,6 +372,14 @@ def main(argv: list[str] | None = None) -> int:
         print("  ✓ 标题、简介、标签和每页文字都在限制内")
         return 0
     out = Path(args.out).expanduser().resolve()
+    if args.command == "stage":
+        try:
+            result = stage_pack(script, out, args.topic)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"投稿包入库失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"工作台草稿 #{result.content_id}，内容摘要 {result.content_digest}")
+        return 0
     out.mkdir(parents=True, exist_ok=True)
     try:
         ffmpeg = find_ffmpeg()

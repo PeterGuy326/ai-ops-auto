@@ -7,7 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from ..core.enums import ArticleStatus
-from ..core.models import Account, Article, Asset, Topic
+from ..core.models import Account, Article, ArticleEditorial, Asset, PublicationPlan, PublishJob, Topic
 from ..core.schemas import (
     ArticleIn,
     ArticleOut,
@@ -108,7 +108,8 @@ def list_topic_stats(session: Session) -> list[TopicStats]:
 def list_articles(
     session: Session, limit: int = 100, topic_id: int | None = None, before_id: int | None = None
 ) -> list[ArticleOut]:
-    q = session.query(Article).options(selectinload(Article.jobs), selectinload(Article.assets))
+    q = session.query(Article).options(selectinload(Article.jobs).selectinload(PublishJob.observations),
+                                       selectinload(Article.assets))
     if before_id is not None:
         q = q.filter(Article.id < before_id)
     if topic_id is not None:
@@ -148,7 +149,21 @@ def edit_draft(session: Session, article_id: int, edit: DraftEdit) -> ArticleOut
     article = get_article(session, article_id)
     if result.rowcount != 1:
         raise ValueError("稿件已被修改或已进入审核流程，请重新载入后查看")
+    if is_personal_edition(session, article_id):
+        cancel_editorial_plans(session, article_id)
     return article
+
+
+def is_personal_edition(session: Session, article_id: int) -> bool:
+    row = session.get(ArticleEditorial, article_id)
+    return bool(row and row.record.get("parent"))
+
+
+def cancel_editorial_plans(session: Session, article_id: int) -> None:
+    session.execute(update(PublicationPlan).where(
+        PublicationPlan.article_id == article_id,
+        PublicationPlan.state.in_(("draft", "approval_pending", "approved")),
+    ).values(state="cancelled"))
 
 
 def transition_status(session: Session, article_id: int, target: ArticleStatus) -> ArticleOut:
@@ -192,17 +207,43 @@ def _can_transition(src: ArticleStatus, dst: ArticleStatus) -> bool:
     return dst in _ALLOWED_TRANSITIONS.get(src, set())
 
 
+def receipt_visibility(job: PublishJob) -> str:
+    if job.observations:
+        return job.observations[0].visibility
+    raw = job.raw_response or {}
+    if raw.get("stage") == "draft_only":
+        return "draft"
+    if raw.get("stage") in {"in_review", "pending_review"}:
+        return "in_review"
+    if job.platform_post_id and job.status == "success":
+        return "submitted"
+    return "unconfirmed"
+
+
 def _to_article_out(a: Article) -> ArticleOut:
     links = []
+    states = []
     for job in a.jobs:
-        if job.status != "success" or not job.platform_url or (job.raw_response or {}).get("stage") == "draft_only":
+        visibility = receipt_visibility(job)
+        raw = job.raw_response or {}
+        if (not job.superseded_by_job_id and (job.observations or raw.get("outcome_uncertain") or
+                job.platform in {"zhihu", "toutiao"} and job.status == "success") and visibility not in states):
+            states.append(visibility)
+        url = job.platform_url
+        if job.observations:
+            if visibility != "public":
+                continue
+            url = job.observations[0].url or url
+        elif job.status != "success" or raw.get("stage") in {"draft_only", "submitted", "in_review", "pending_review"}:
+            continue
+        if not url:
             continue
         try:
-            parsed = urlsplit(job.platform_url)
+            parsed = urlsplit(url)
         except ValueError:
             continue
         if parsed.scheme == "https" and parsed.hostname and parsed.path.strip("/") and not parsed.username:
-            link = {"platform": job.platform, "url": job.platform_url}
+            link = {"platform": job.platform, "url": url}
             if link not in links:
                 links.append(link)
     return ArticleOut(
@@ -219,6 +260,7 @@ def _to_article_out(a: Article) -> ArticleOut:
         created_at=a.created_at,
         updated_at=a.updated_at,
         publication_links=links,
+        publication_states=states,
         assets=[
             AssetRef(id=x.id, asset_type=x.asset_type, local_path=x.local_path, meta=x.meta)
             for x in a.assets

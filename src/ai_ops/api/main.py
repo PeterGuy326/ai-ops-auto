@@ -36,7 +36,6 @@ from .auth import (
     verify_ui_csrf,
 )
 from ..content import manager as content_mgr
-from ..core.db import SessionLocal
 from ..core.enums import ArticleStatus, ContentType, JobStatus, Platform
 from ..core.models import Account, Article, Asset, PublishJob, Topic
 from ..core.schemas import (
@@ -54,6 +53,9 @@ from ..core.schemas import (
 )
 from ..scheduler.worker import execute_job
 from .agent_v1 import router as agent_v1_router
+from .dependencies import get_session
+from .personal_editorial import router as personal_editorial_router
+from .publication_evidence import router as publication_evidence_router
 
 
 @asynccontextmanager
@@ -141,6 +143,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ai-ops-auto", version="0.1.0", lifespan=lifespan)
 app.include_router(agent_v1_router)
+app.include_router(personal_editorial_router)
+app.include_router(publication_evidence_router)
 
 
 async def desktop_app(scope, receive, send):
@@ -222,18 +226,6 @@ def admin_login(request: Request):
 _FRONTEND_DIST = Path(__file__).parent.parent.parent.parent / "frontend" / "dist"
 if _FRONTEND_DIST.exists():
     app.mount("/admin", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="admin")
-
-
-def get_session() -> Session:
-    s = SessionLocal()
-    try:
-        yield s
-        s.commit()
-    except Exception:
-        s.rollback()
-        raise
-    finally:
-        s.close()
 
 
 # ---------------- Topics ----------------
@@ -429,22 +421,55 @@ async def open_archived_wechat_draft(article_id: int, s: Session = Depends(get_s
     return {"opened": True}
 
 
-def _local_media(asset: Asset) -> tuple[Path, str]:
-    from ..config import settings
-
-    path = Path(asset.local_path).resolve()
-    roots = (settings.data_dir / "outputs", settings.data_dir / "assets")
+def _media_type(asset: Asset, path: Path) -> str:
     media_types = {
         ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
         ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4",
         ".webm": "video/webm", ".mp3": "audio/mpeg", ".wav": "audio/wav",
     }
     mime = media_types.get(path.suffix.lower())
-    if (not mime or mime.split("/")[0] != asset.asset_type
-        or not any(path.is_relative_to(root.resolve()) for root in roots)
-        or not path.is_file()):
+    if not mime or mime.split("/")[0] != asset.asset_type:
         raise HTTPException(404, "该素材没有可用的本地预览")
-    return path, mime
+    return mime
+
+
+def _local_media(asset: Asset) -> tuple[Path, str]:
+    from ..config import settings
+
+    path = Path(asset.local_path).resolve()
+    roots = (settings.data_dir / "outputs", settings.data_dir / "assets")
+    if not any(path.is_relative_to(root.resolve()) for root in roots) or not path.is_file():
+        raise HTTPException(404, "该素材没有可用的本地预览")
+    return path, _media_type(asset, path)
+
+
+def _open_vault_media(asset: Asset):
+    from ..agent_contract.assets import AssetVaultError, VaultedAsset, open_verified_vaulted_asset
+    from ..config import settings
+
+    try:
+        return open_verified_vaulted_asset(
+            VaultedAsset(asset.content_sha256, asset.size_bytes, Path(asset.local_path)),
+            vault_root=settings.agent_asset_vault_root, max_bytes=settings.agent_asset_max_bytes,
+        )
+    except AssetVaultError:
+        raise HTTPException(409, "素材完整性校验失败") from None
+
+
+def _vault_media_response(asset: Asset):
+    from fastapi.responses import StreamingResponse
+    from starlette.background import BackgroundTask
+
+    mime = _media_type(asset, Path(asset.local_path))
+    opened = _open_vault_media(asset)
+    def chunks():
+        try:
+            yield from iter(lambda: opened.handle.read(256 * 1024), b"")
+        finally:
+            opened.close()
+    return StreamingResponse(chunks(), media_type=mime, background=BackgroundTask(opened.close),
+                             headers={"Cache-Control": "private, no-store", "Content-Length": str(opened.size_bytes),
+                                      "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @app.get("/articles/{article_id}/assets/{asset_id}", dependencies=[Depends(require_api_key)])
@@ -452,6 +477,8 @@ def api_article_asset(article_id: int, asset_id: int, s: Session = Depends(get_s
     asset = s.get(Asset, asset_id)
     if asset is None or asset.article_id != article_id:
         raise HTTPException(404, "稿件素材不存在")
+    if asset.storage_kind == "agent_vault_v1":
+        return _vault_media_response(asset)
     path, mime = _local_media(asset)
     return FileResponse(path, media_type=mime, headers={
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
@@ -560,6 +587,8 @@ def api_article_cover(article_id: int, s: Session = Depends(get_session)):
         for asset in article.assets:
             if asset.asset_type == "image":
                 try:
+                    if asset.storage_kind == "agent_vault_v1":
+                        return _vault_media_response(asset)
                     path, mime = _local_media(asset)
                     break
                 except HTTPException as exc:
@@ -575,6 +604,9 @@ def api_article_cover(article_id: int, s: Session = Depends(get_session)):
 
 @app.get("/articles/{article_id}/download", dependencies=[Depends(require_api_key)])
 def download_article(article_id: int, s: Session = Depends(get_session)):
+    import json
+    from contextlib import closing
+    from shutil import copyfileobj
     from tempfile import TemporaryFile
     from zipfile import ZipFile
     from fastapi.responses import StreamingResponse
@@ -583,15 +615,27 @@ def download_article(article_id: int, s: Session = Depends(get_session)):
     article = s.get(Article, article_id)
     if article is None:
         raise HTTPException(404, "稿件不存在")
-    assets = [_local_media(asset)[0] for asset in article.assets]
+    assets = []
     archive = TemporaryFile()
     try:
         with ZipFile(archive, "w") as bundle:
             bundle.writestr("正文.txt", f"{article.title}\n\n{article.body}\n".encode("utf-8-sig"))
             if "github_pages" in (article.target_platforms or []):
                 bundle.writestr("article.md", f"# {article.title}\n\n{article.body}\n")
-            for position, path in enumerate(assets, 1):
-                bundle.write(path, f"{position:02d}{path.suffix.lower()}")
+            if "bilibili" in (article.target_platforms or []) and article.content_type == ContentType.VIDEO:
+                extra = article.extra or {}
+                bundle.writestr("投稿信息.json", json.dumps({"title": article.title, "desc": article.body,
+                                "tags": extra.get("tags", []), "tid": extra.get("bilibili_tid")}, ensure_ascii=False))
+            for position, asset in enumerate(article.assets, 1):
+                if asset.storage_kind == "agent_vault_v1":
+                    _media_type(asset, Path(asset.local_path))
+                    with closing(_open_vault_media(asset)) as opened:
+                        with bundle.open(f"{position:02d}{opened.vault_path.suffix}", "w") as target:
+                            copyfileobj(opened.handle, target)
+                else:
+                    path, _ = _local_media(asset)
+                    bundle.write(path, f"{position:02d}{path.suffix.lower()}")
+                    assets.append(path)
             cover = _package_cover(article)
             if cover is not None and cover not in assets:
                 bundle.write(cover, "封面.jpg")

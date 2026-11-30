@@ -136,6 +136,8 @@ class ClaudeCliDriver(LLMDriver):
 
         model = kwargs.get("model") or settings.claude_cli_model
         cmd = [settings.claude_cli_bin, "-p", "--output-format", "json"]
+        if kwargs.get("text_only"):
+            cmd.extend(["--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"])
         if system:
             cmd += ["--system-prompt", system]
         if model:

@@ -100,12 +100,31 @@ export type Article = {
     editorial_review?: { conforms: boolean; column: string; hands_on: string; reason: string; fix: string | null; line_hash: string; reviewed_at: string };
   };
   publication_links?: { platform: string; url: string }[];
+  publication_states?: string[];
   assets: { id: number; asset_type: string; local_path: string; meta?: { role?: string } }[];
 };
 
 export type ArticleDetail = Article & {
   body: string;
   updated_at: string;
+}
+
+export type VoiceSource = { file: string; characters: number; content_sha256: string }
+export type WritingVoice = { version: string; name: string; rules: string; sources: VoiceSource[] }
+type Manuscript = { title: string; body: string }
+export type Editorial = {
+  archive_body?: string
+  images?: { source: number; copy: number }[]
+  updated_at: string
+  proposal?: { source: Manuscript; body: string; voice: string; diff: string[] } | null
+  revisions?: Record<string, Manuscript & { voice: string; source: Manuscript }>
+  final?: string
+  editions?: Record<string, Record<"zhihu" | "toutiao", number>>
+  parent?: { id: number; revision: string; voice: string }
+}
+
+function post<T>(path: string, data: unknown) {
+  return request<T>(path, { method: "POST", body: JSON.stringify(data) })
 }
 
 export function coverUrl(id: number) {
@@ -159,6 +178,17 @@ export type Job = {
   finished_at: string | null;
   topic_id?: number | null;
 };
+
+export type Observation = { visibility: string; evidence: string; post_id: string | null; url: string | null }
+export type JobEvidence = {
+  visibility: string; account_id: number; platform: string; post_id: string | null; url: string | null;
+  error: string | null; outcome_uncertain: boolean; started_at: string | null; finished_at: string | null;
+  windows: { seconds: number; status: string; reason: string | null; counts: { views: number; comments: number; shares: number; likes: number } | null }[];
+  observations: (Observation & {id: number; checked_at: string})[];
+}
+export type JobComparison = { reason?: string; hypothesis?: string; entries?: {
+  job: number; article: number; title: string; post_id: string; views: number; likes: number; comments: number; shares: number
+}[] }
 
 // ---------- Topics ----------
 
@@ -298,9 +328,30 @@ export const api = {
   articles: (topicId?: number | null) => listArticles(topicId),
   openPlatformDraft: (id: number) => request<{ opened: boolean }>(`/articles/${id}/platform-draft`, { method: "POST" }),
   article: (id: number) => request<ArticleDetail>(`/articles/${id}`),
+  createManuscript: (topic_id: number, title: string, body: string) =>
+    post<ArticleDetail>("/articles", { topic_id, title, body, content_type: "long_article" }),
+  voices: () => request<WritingVoice[]>("/news/writing-voices"),
+  analyzeVoice: (samples: { name: string; body: string }[], archive_ids: number[]) =>
+    post<Pick<WritingVoice, "rules" | "sources">>("/news/writing-voices/analyze", { samples, archive_ids }),
+  saveArchiveBody: (id: number, updated_at: string, body: string) =>
+    request<{saved: boolean}>(`/articles/${id}/editorial/archive-body`, { method: "PUT", body: JSON.stringify({ updated_at, body }) }),
+  saveVoice: (voice: Omit<WritingVoice, "version">) => post<WritingVoice>("/news/writing-voices", voice),
+  editorial: (id: number) => request<Editorial>(`/articles/${id}/editorial`),
+  editionApprovals: (id: number) => request<{id: string; state: string; plan_id: string}[]>(`/articles/${id}/editorial/approvals`),
+  polish: (id: number, updated_at: string, voice: string) =>
+    post<Editorial>(`/articles/${id}/editorial/polish`, { updated_at, voice }),
+  finalize: (id: number, updated_at: string, title: string, body: string) =>
+    post<Editorial>(`/articles/${id}/editorial/finalize`, { updated_at, title, body }),
+  editions: (id: number, updated_at: string) =>
+    post<Editorial>(`/articles/${id}/editorial/editions`, { updated_at }),
+  selectImages: (id: number, updated_at: string, asset_ids: number[]) =>
+    request<Editorial>(`/articles/${id}/editorial/images`, { method: "PUT", body: JSON.stringify({ updated_at, asset_ids }) }),
   saveDraft: (id: number, edit: Pick<ArticleDetail, "title" | "body" | "updated_at">) =>
     request<ArticleDetail>(`/articles/${id}`, { method: "PATCH", body: JSON.stringify(edit) }),
   jobs: (topicId?: number | null) => listJobs(topicId),
+  jobEvidence: (id: number) => request<JobEvidence>(`/jobs/${id}/evidence`),
+  jobComparison: (id: number, seconds: number) => request<JobComparison>(`/jobs/${id}/comparison?seconds=${seconds}`),
+  observe: (id: number, data: Observation) => post<{id: number}>(`/jobs/${id}/observations`, data),
   runJob: (id: number) => request(`/jobs/${id}/run`, { method: "POST" }),
   collectMetrics: (id: number) => request(`/jobs/${id}/collect`, { method: "POST" }),
 };

@@ -1,0 +1,104 @@
+import { useState } from "react"
+import { Link } from "react-router-dom"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { api, type ArticleDetail, type Editorial, type WritingVoice } from "@/lib/api"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import { QueryError } from "@/components/query-error"
+import { EditionApproval } from "@/components/edition-approval"
+
+type WorkProps = { article: ArticleDetail; state: Editorial; update: (data: Editorial) => void }
+
+function Proposal({ article, state, update }: WorkProps) {
+  const p = state.proposal!
+  const [title, setTitle] = useState(p.source.title)
+  const [body, setBody] = useState(p.body)
+  const save = useMutation({ mutationFn: () => api.finalize(article.id, state.updated_at, title, body), onSuccess: update })
+  if (p.source.body !== article.body || p.source.title !== article.title) return <p role="status">原稿已修改，请重新润色。</p>
+  return <div className="space-y-3">
+    <details open><summary className="cursor-pointer text-sm font-medium">查看模型修改</summary>
+      {p.diff.length ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded border p-3 text-sm">{p.diff.map((line, i) =>
+        <span key={i} className={line.startsWith("+") ? "block bg-emerald-100 text-emerald-950" : line.startsWith("-") ? "block bg-rose-100 text-rose-950" : "block"}>{line}</span>)}</pre>
+        : <p className="text-sm text-muted-foreground">模型保留了原文。</p>}</details>
+    <details><summary className="cursor-pointer text-sm">原稿全文</summary><p className="whitespace-pre-wrap">{p.source.body}</p></details>
+    <Label htmlFor="final-title">定稿标题</Label><Input id="final-title" maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
+    <Label htmlFor="final-body">定稿正文</Label><Textarea id="final-body" className="min-h-64" value={body} onChange={e => setBody(e.target.value)}/>
+    <Button disabled={save.isPending || !title.trim() || !body.trim()} onClick={() => save.mutate()}>保存为定稿</Button>
+    <QueryError error={save.error}/>
+  </div>
+}
+
+function Master({ article, state, update, voices }: WorkProps & { voices: WritingVoice[] }) {
+  const [chosenVoice, choose] = useState("")
+  const voice = chosenVoice || state.proposal?.voice || voices[0]?.version || ""
+  const polish = useMutation({ mutationFn: () => api.polish(article.id, state.updated_at, voice), onSuccess: update })
+  const editions = useMutation({ mutationFn: () => api.editions(article.id, state.updated_at), onSuccess: update })
+  const revision = state.final && state.revisions?.[state.final]
+  const current = revision && revision.title === article.title && revision.body === article.body
+  const ids = state.final && state.editions?.[state.final]
+  const busy = polish.isPending || editions.isPending
+  return <div className="space-y-4">
+    {article.status === "draft" && (voices.length ? <div className="flex flex-wrap items-end gap-2">
+      <div className="space-y-1"><Label htmlFor="polish-voice">文风版本</Label>
+        <select id="polish-voice" className="block rounded-md border bg-background p-2" value={voice} onChange={e => choose(e.target.value)}>
+          {voices.map(v => <option key={v.version} value={v.version}>{v.name} · {v.version.slice(0, 8)}</option>)}</select></div>
+      <Button variant="outline" disabled={!article.body.trim() || busy || !!state.proposal && state.proposal.source.body === article.body && state.proposal.source.title === article.title && state.proposal.voice === voice}
+        onClick={() => polish.mutate()}>{polish.isPending ? "正在润色…" : "按我的文风润色"}</Button>
+    </div> : <Link to="/articles" className="text-sm underline">到文章库建立个人文风档案</Link>)}
+    <QueryError error={polish.error || editions.error}/>
+    {state.proposal && article.status === "draft" && <Proposal key={state.updated_at} article={article} state={state} update={update}/>}
+    {revision && <div className="space-y-2">
+      <p className="text-sm">{current ? "已保存定稿" : "母稿已修改，生成新平台稿前请重新定稿"} · {state.final?.slice(0, 8)}</p>
+      <details><summary className="cursor-pointer text-sm">查看留存原稿</summary><p className="whitespace-pre-wrap">{revision.source.body}</p></details>
+      {ids ? <div className="flex gap-4 text-sm underline"><Link to={"/articles/" + ids.zhihu}>编辑知乎版</Link><Link to={"/articles/" + ids.toutiao}>编辑头条版</Link></div>
+        : article.status === "draft" && <Button disabled={busy || !current || !!state.proposal} onClick={() => editions.mutate()}>{editions.isPending ? "正在改写…" : "生成知乎版和头条版"}</Button>}
+    </div>}
+  </div>
+}
+
+function ArchiveForm({ article, initial }: { article: ArticleDetail; initial: string }) {
+  const client = useQueryClient()
+  const [body, setBody] = useState(initial)
+  const save = useMutation({ mutationFn: () => api.saveArchiveBody(article.id, article.updated_at, body),
+    onSuccess: () => { void client.invalidateQueries({ queryKey: ["article", article.id] }); void client.invalidateQueries({ queryKey: ["editorial", article.id] }) } })
+  return <details><summary className="cursor-pointer">历史归档全文</summary><div className="mt-3 space-y-2">
+    <Label htmlFor="archive-body">代表作原文</Label><Textarea id="archive-body" rows={7} value={body} onChange={e => setBody(e.target.value)}/>
+    <Button disabled={!body.trim() || save.isPending} onClick={() => save.mutate()}>保存归档全文</Button>
+    {save.isSuccess && <p role="status">全文已保存</p>}<QueryError error={save.error}/></div></details>
+}
+
+function EditionSource({ article, state, update }: WorkProps) {
+  const parent = state.parent!
+  const master = useQuery({ queryKey: ["article", parent.id], queryFn: () => api.article(parent.id) })
+  const [ids, setIds] = useState((state.images ?? []).map(item => item.source))
+  const save = useMutation({ mutationFn: () => api.selectImages(article.id, state.updated_at, ids), onSuccess: update })
+  const images = master.data?.assets.filter(asset => asset.asset_type === "image") ?? []
+  return <div className="space-y-2 text-sm"><p><Link className="underline" to={"/articles/" + parent.id}>查看母稿 #{parent.id}</Link>
+    {" · 定稿 " + parent.revision.slice(0, 8) + " · 文风 " + parent.voice.slice(0, 8)}</p>
+    {images.length > 0 && article.status === "draft" && <fieldset className="space-y-1"><legend>本版配图</legend>{images.map(a => <label key={a.id} className="flex gap-2">
+      <input type="checkbox" checked={ids.includes(a.id)} onChange={e => setIds(e.target.checked ? [...ids, a.id] : ids.filter(i => i !== a.id))}/>
+      {a.local_path.split(/[\\/]/).pop()}</label>)}<Button variant="outline" disabled={save.isPending} onClick={() => save.mutate()}>保存配图</Button></fieldset>}
+    <QueryError error={master.error || save.error}/><EditionApproval article={article}/></div>
+}
+
+export function ManuscriptWorkbench({ article }: { article: ArticleDetail }) {
+  const client = useQueryClient()
+  const state = useQuery({ queryKey: ["editorial", article.id], queryFn: () => api.editorial(article.id) })
+  const archive = !!article.extra?.platform_archive
+  const voices = useQuery({ queryKey: ["voices"], queryFn: api.voices, enabled: !archive && article.status === "draft" && !!state.data && !state.data.parent })
+  function update(data: Editorial) {
+    client.setQueryData(["editorial", article.id], data)
+    void client.invalidateQueries({ queryKey: ["article", article.id] })
+    void client.invalidateQueries({ queryKey: ["articles"] })
+  }
+  if (!archive && article.status !== "draft" && !state.data?.parent && !state.data?.final) return null
+  return <Card><CardHeader><CardTitle>{archive ? "归档正文" : state.data?.parent ? "平台稿来源" : "文风润色"}</CardTitle></CardHeader>
+    <CardContent><QueryError error={state.error || voices.error}/>
+      {state.data && (archive ? <ArchiveForm article={article} initial={state.data.archive_body ?? ""}/> : state.data.parent ?
+        <EditionSource key={state.data.updated_at} article={article} state={state.data} update={update}/>
+        : <Master article={article} state={state.data} update={update} voices={voices.data ?? []}/>)}
+    </CardContent></Card>
+}
