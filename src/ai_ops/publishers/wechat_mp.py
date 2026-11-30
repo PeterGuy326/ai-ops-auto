@@ -33,7 +33,6 @@ from .base import PublisherBase
 
 # ---------------- URL ----------------
 LOGIN_URL = "https://mp.weixin.qq.com/"
-HOME_URL = "https://mp.weixin.qq.com/cgi-bin/home"
 # 图文草稿编辑器入口：t=media/appmsg_edit_v2&action=edit&type=77 = 图文类型
 APPMSG_NEW_URL = (
     "https://mp.weixin.qq.com/cgi-bin/appmsg"
@@ -73,6 +72,25 @@ SAVE_DRAFT_BUTTON_SELECTOR = 'button:text-is("保存为草稿"), a:text-is("保�
 # 不实现「群发」「发送给全部用户」「mass-send」/send-draft 系列按钮的任何 selector 与 click 调用。
 # 公众号群发不可撤回 + 每天次数限制，本 sprint 只走 save-draft，人工在 mp 后台二次确认才点群发。
 # 如未来扩展，必须加用户二次确认开关 + dry-run 通道，不在 publisher 内静默触发。
+
+
+# Both login and health checks enter through the public root. WeChat redirects
+# an active profile to its session-specific home; requesting a bare home URL
+# can instead display a re-login prompt even when the profile is valid.
+_SESSION_STATE_JS = """() => {
+    if (location.origin !== 'https://mp.weixin.qq.com') return '';
+    const visible = el => el && el.getClientRects().length > 0;
+    const text = document.body?.innerText || '';
+    const menus = [...document.querySelectorAll('.weui-desktop-menu__name')]
+        .filter(visible).map(el => el.textContent.trim());
+    const hasAccount = [...document.querySelectorAll(
+        '.weui-desktop-account__nickname,.weui-desktop-account__name,.account_info,[class*=accountInfo]'
+    )].some(visible);
+    if (location.pathname === '/cgi-bin/home' &&
+        (hasAccount || (menus.includes('内容管理') && menus.includes('数据分析')))) return 'healthy';
+    if (/请重新登录|请重新扫码|扫码登录|微信扫描二维码登录/.test(text)) return 'expired';
+    return '';
+}"""
 
 
 def _default_profile_dir(account_id: int) -> Path:
@@ -123,38 +141,18 @@ class WechatMpPublisher(PublisherBase):
                 await ctx.close()
                 return False
 
-            # poll 等待跳转到 cgi-bin/home（明确成功标志）
-            max_wait, waited = 300, 0
-            success = False
-            while waited < max_wait:
-                await asyncio.sleep(3)
-                waited += 3
-                url = page.url or ""
-                if "cgi-bin/home" not in url:
-                    continue
-                await asyncio.sleep(3)  # 等页面渲染完
-                relogin_hint = await page.evaluate(
-                    "() => document.body.innerText.includes('请重新登录') "
-                    "|| document.body.innerText.includes('请重新扫码')"
+            try:
+                # The sign-in page can remain on screen while the owner scans.
+                await page.wait_for_function(
+                    f"() => ({_SESSION_STATE_JS})() === 'healthy'", timeout=290_000, polling=750
                 )
-                if relogin_hint:
-                    continue
-                has_admin = await page.evaluate(
-                    "() => !!document.querySelector("
-                    "'.weui-desktop-account, .weui-desktop-account__nickname, "
-                    ".account_info, [class*=accountInfo], #js_index_msg') "
-                    "|| document.body.innerText.length > 1000"
-                )
-                if has_admin:
-                    success = True
-                    break
+            except Exception:
+                return False
+            finally:
+                await ctx.close()
 
-            await ctx.close()
-
-        if success:
-            credential["profile_dir"] = str(profile_dir)
-            return True
-        return False
+        credential["profile_dir"] = str(profile_dir)
+        return True
 
     async def publish(
         self,
@@ -232,17 +230,15 @@ class WechatMpPublisher(PublisherBase):
                 )
                 page = ctx.pages[0] if ctx.pages else await ctx.new_page()
                 try:
-                    await page.goto(HOME_URL, timeout=30000)
-                    await asyncio.sleep(3)
-                    url = page.url or ""
-                    if "login" in url:
-                        return AccountHealth.EXPIRED
-                    has_admin = await page.evaluate(
-                        "() => !!document.querySelector("
-                        "'.weui-desktop-account__nickname, .weui-desktop-account__name, "
-                        ".account_info, [class*=accountInfo]')"
-                    )
-                    return AccountHealth.HEALTHY if has_admin else AccountHealth.EXPIRED
+                    response = await page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+                    if response is None or not response.ok:
+                        return AccountHealth.UNKNOWN
+                    state = await page.wait_for_function(_SESSION_STATE_JS, timeout=10000, polling=500)
+                    if await state.json_value() == "expired":
+                        # The public root can briefly show its sign-in form before redirecting.
+                        await asyncio.sleep(2)
+                        return AccountHealth(await page.evaluate(_SESSION_STATE_JS) or "unknown")
+                    return AccountHealth.HEALTHY
                 finally:
                     await ctx.close()
         except Exception:

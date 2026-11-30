@@ -312,3 +312,34 @@ def test_extract_draft_id():
     assert f("https://mp.weixin.qq.com/x?draft_id=42&action=edit") == "42"
     assert f("https://mp.weixin.qq.com/x") is None
     assert f("") is None
+
+
+@pytest.mark.parametrize("state,after_redirect,expected", [
+    ("healthy", None, "healthy"),
+    ("expired", "healthy", "healthy"),
+    ("expired", "expired", "expired"),
+    ("expired", "", "unknown"),
+    (None, None, "unknown"),
+])
+def test_health_enters_through_official_root(tmp_path, monkeypatch, state, after_redirect, expected):
+    page = MagicMock()
+    response = MagicMock(ok=True)
+    page.goto = AsyncMock(return_value=response)
+    handle = MagicMock()
+    handle.json_value = AsyncMock(return_value=state)
+    page.wait_for_function = (AsyncMock(return_value=handle) if state else
+                              AsyncMock(side_effect=TimeoutError("unrecognized page")))
+    page.evaluate = AsyncMock(return_value=after_redirect)
+    ctx = MagicMock(pages=[page])
+    ctx.close = AsyncMock()
+    browser = MagicMock()
+    browser.chromium.launch_persistent_context = AsyncMock(return_value=ctx)
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = browser
+    monkeypatch.setattr(wmp, "get_async_playwright", lambda: factory)
+    monkeypatch.setattr(wmp.asyncio, "sleep", AsyncMock())
+
+    health = asyncio.run(WechatMpPublisher().health_check(1, {"profile_dir": str(tmp_path)}))
+    assert health.value == expected
+    assert page.goto.await_args.args == ("https://mp.weixin.qq.com/",)
+    ctx.close.assert_awaited_once()

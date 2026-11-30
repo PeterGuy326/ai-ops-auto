@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true">
+  <defs>
+    <linearGradient id="wall" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#123d46"/><stop offset=".55" stop-color="#174f54"/><stop offset="1" stop-color="#082d36"/></linearGradient>
+    <linearGradient id="jacket" x2=".9" y2="1"><stop stop-color="#31ab9f"/><stop offset=".55" stop-color="#21877f"/><stop offset="1" stop-color="#196b70"/></linearGradient>
+    <linearGradient id="skin" x2=".98" y2=".6"><stop stop-color="#ffd7b5"/><stop offset=".63" stop-color="#f6b893"/><stop offset="1" stop-color="#df9276"/></linearGradient>
+    <linearGradient id="hair" x2=".85" y2="1"><stop stop-color="#27354a"/><stop offset="1" stop-color="#121e30"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#9dd6ce" opacity=".12"/></pattern>
+    <g id="studio">
+      <rect width="720" height="464" fill="url(#wall)"/><rect width="720" height="464" fill="url(#grid)"/>
+      <g fill="none" stroke="#9bd3c3" opacity=".23"><circle cx="605" cy="217" r="86"/><circle cx="605" cy="217" r="117"/><circle cx="605" cy="217" r="148"/><path d="M450 217h310m-155-155v310"/></g>
+      <path d="M0 362L205 156l12 12L0 385z" fill="#d5dcaa" opacity=".10"/>
+      <g font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+        <path d="M35 39h26" stroke="#e6a963" stroke-width="5"/>
+        <text x="35" y="87" fill="#fbf7e9" font-size="36" font-weight="700">科技简报</text>
+        <text x="36" y="115" fill="#bfdbd3" font-size="19">数字人讲解</text>
+      </g>
+      <!-- Shoulders, neck, open overshirt and lapel microphone. Head moves about the collar. -->
+      <path d="M310 250h97l4 52 55 22-30 87H288l-42-87 61-23z" fill="url(#skin)"/>
+      <path d="M313 262l91-11 2 25q-35 26-95 20z" fill="#d98a72"/>
+      <path d="M300 302q60 34 115 0l66 54-12 108H245l-6-110z" fill="#f8ebd3"/>
+      <path d="M303 298l-64 19q-53 12-66 64l-24 83h147l29-91zM416 297l70 21q47 10 63 66l21 80H411l-24-95z" fill="url(#jacket)"/>
+      <g fill="#167579" stroke="#11585f" stroke-width="2"><path d="M303 296l21 69-2 72-47-72 13-15-19-1z"/><path d="M415 297l-27 72 7 66 48-71-16-16 17-1z"/></g>
+      <path d="M208 379l-17 80m312-79 20 79" stroke="#15696d" stroke-width="4" fill="none" stroke-linecap="round"/>
+      <path d="M299 319q43 37 112 0" fill="none" stroke="#dcc7a9" stroke-width="3"/>
+      <g transform="translate(429 345) rotate(22)"><rect x="-4" width="8" height="19" rx="4" fill="#233a40"/><circle cy="2" r="5" fill="#112d35"/></g>
+      <rect y="454" width="720" height="10" fill="#f2b870"/>
+    </g>
+    <!-- Head tile 240 × 280. Features share one coordinate system. -->
+    <g id="head">
+      <path d="M28 161Q8 75 48 40q19-27 60-28 52-15 90 24 37 26 25 116l-4 70q-6 30-39 43l-6-31-98 3-7 24q-44-6-48-45z" fill="url(#hair)"/>
+      <path d="M43 138q-17-16-20 4-3 27 24 35m146-39q18-16 21 4 4 25-22 36" fill="#e6a180" stroke="#c47e69" stroke-width="2"/>
+      <path d="M42 108q6-57 72-60 72-11 85 61l-5 64q-4 44-39 69-17 13-33 12-22 1-43-16-31-24-36-64z" fill="url(#skin)"/>
+      <path d="M47 137Q29 110 33 76 37 29 99 23q69-25 108 46 11 29-4 69l-10-17q2-35-25-58-6 21-47 36 20-17 18-29-28 32-76 41z" fill="url(#hair)"/>
+      <path d="M54 81q18-44 67-45m38 9q22 6 38 31" fill="none" stroke="#475467" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+      <path d="M60 126q15-10 34-4m49-1q17-8 34 2" stroke="#503530" fill="none" stroke-width="5" stroke-linecap="round"/>
+      <path d="M120 146l-5 27q2 6 11 4" fill="none" stroke="#c88970" stroke-width="3" stroke-linecap="round"/>
+      <path d="M57 170q12-7 23 1m73 0q12-7 23 0" fill="none" stroke="#e49682" stroke-width="5" stroke-linecap="round" opacity=".69"/>
+      <circle cx="38" cy="177" r="5" fill="#eac27f"/><circle cx="199" cy="177" r="5" fill="#eac27f"/>
+    </g>
+    <g id="eye-open">
+      <g fill="#fff6e9" stroke="#573c39" stroke-width="2.4"><path d="M61 149q13-15 33-1-14 12-33 1z"/><path d="M145 148q16-15 33 0-16 12-33 0z"/></g>
+      <g fill="#332c31"><circle cx="79" cy="147" r="6"/><circle cx="161" cy="146" r="6"/></g>
+      <g fill="#fff9eb"><circle cx="81" cy="145" r="2"/><circle cx="163" cy="144" r="2"/></g>
+    </g>
+    <g id="eye-half" fill="none" stroke="#523937" stroke-width="3.5" stroke-linecap="round"><path d="M61 151q15-7 33-2m52 0q17-6 31 0"/></g>
+    <g id="eye-closed" fill="none" stroke="#523937" stroke-width="3" stroke-linecap="round"><path d="M61 149q15 8 33 1m52-1q16 8 31-1"/></g>
+    <g id="glasses" fill="none" stroke="#35424c" stroke-width="3.5">
+      <path d="M46 136q23-7 60-1l-2 20q-3 16-27 15-22-1-27-14zM134 135q34-7 60-1l-4 22q-4 13-28 13-23 0-25-13zM106 140q14-9 28-1m-91-1 7 3m145-3 8-4"/>
+    </g>
+    <path id="mouth-rest" d="M99 204q18 9 38-2" fill="none" stroke="#9a5254" stroke-width="3.7" stroke-linecap="round"/>
+    <g id="mouth-small"><path d="M102 203q15-3 33-2-13 12-33 2z" fill="#663c41"/><path d="M107 204l21-1" stroke="#f8dcc8" stroke-width="2"/></g>
+    <g id="mouth-wide"><path d="M97 201q22-6 43 0-6 17-22 16-13 0-21-16z" fill="#64373c"/><path d="M101 201q18-3 35 0l-3 5-28 1z" fill="#fff0d9"/><path d="M108 213q11-5 20 0-10 5-20 0" fill="#cd7979"/></g>
+    <g id="mouth-round"><ellipse cx="119" cy="205" rx="10" ry="12" fill="#693940" stroke="#b36969" stroke-width="1.8"/><path d="M113 212q6-4 13-1-6 6-13 1" fill="#ce8380"/></g>
+    <g id="mouth-open"><path d="M102 200q18-8 34 1-2 20-18 21-15 0-16-22z" fill="#64373c"/><path d="M105 200q16-5 28 1l-2 5-24 1z" fill="#fae7d3"/><path d="M108 216q10-7 20-1-9 10-20 1" fill="#d48681"/></g>
+  </defs>
+</svg>

@@ -1,0 +1,210 @@
+[
+  {
+    "code": "AA2233445566",
+    "url": "https://example.org/source/AA2233445566",
+    "detail": {
+      "item": {
+        "uid": "6617677f-ccb2-450c-a389-d4d66716ce68",
+        "number": 1,
+        "title": "科技选题 AA2233445566",
+        "chat": {
+          "id": "20000000-0000-0000-0000-000000000001"
+        },
+        "owner": {
+          "botId": "10000000-0000-0000-0000-000000000001"
+        },
+        "version": 5,
+        "lastEventId": "e5"
+      },
+      "events": [
+        {
+          "id": "e1",
+          "at": 1795840062579,
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "10000000-0000-0000-0000-000000000001",
+            "chatId": "20000000-0000-0000-0000-000000000001"
+          },
+          "data": {
+            "title": "科技选题 AA2233445566",
+            "status": "planned"
+          }
+        },
+        {
+          "id": "e2",
+          "at": 1795840062589,
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "10000000-0000-0000-0000-000000000001",
+            "chatId": "20000000-0000-0000-0000-000000000001"
+          },
+          "data": {
+            "text": "https://example.org/source/AA2233445566\n\n选题 AA2233445566 要制作四份本地草稿吗?\n   - 同意\n   - 不同意",
+            "ask": {
+              "context": "https://example.org/source/AA2233445566",
+              "questions": [
+                {
+                  "prompt": "选题 AA2233445566 要制作四份本地草稿吗?",
+                  "options": [
+                    {
+                      "label": "同意"
+                    },
+                    {
+                      "label": "不同意"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "e3",
+          "at": 1795840062589,
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "10000000-0000-0000-0000-000000000001",
+            "chatId": "20000000-0000-0000-0000-000000000001"
+          },
+          "data": {
+            "from": "planned",
+            "to": "needs_you"
+          }
+        },
+        {
+          "id": "e4",
+          "at": 1795840062600,
+          "kind": "commented",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "text": "同意",
+            "requestId": null,
+            "answers": "e2"
+          }
+        },
+        {
+          "id": "e5",
+          "at": 1795840062600,
+          "kind": "status",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "from": "needs_you",
+            "to": "working",
+            "cause": "answer"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "code": "BB2233445566",
+    "url": "https://example.org/source/BB2233445566",
+    "detail": {
+      "item": {
+        "uid": "5cc0191d-bfbb-4f7f-8bbf-b05943f4b22e",
+        "number": 2,
+        "title": "科技选题 BB2233445566",
+        "chat": {
+          "id": "20000000-0000-0000-0000-000000000001"
+        },
+        "owner": {
+          "botId": "10000000-0000-0000-0000-000000000001"
+        },
+        "version": 5,
+        "lastEventId": "e10"
+      },
+      "events": [
+        {
+          "id": "e6",
+          "at": 1795840062606,
+          "kind": "made",
+          "actor": {
+            "kind": "bot",
+            "botId": "10000000-0000-0000-0000-000000000001",
+            "chatId": "20000000-0000-0000-0000-000000000001"
+          },
+          "data": {
+            "title": "科技选题 BB2233445566",
+            "status": "planned"
+          }
+        },
+        {
+          "id": "e7",
+          "at": 1795840062611,
+          "kind": "commented",
+          "actor": {
+            "kind": "bot",
+            "botId": "10000000-0000-0000-0000-000000000001",
+            "chatId": "20000000-0000-0000-0000-000000000001"
+          },
+          "data": {
+            "text": "https://example.org/source/BB2233445566\n\n选题 BB2233445566 要制作四份本地草稿吗?\n   - 同意\n   - 不同意",
+            "ask": {
+              "context": "https://example.org/source/BB2233445566",
+              "questions": [
+                {
+                  "prompt": "选题 BB2233445566 要制作四份本地草稿吗?",
+                  "options": [
+                    {
+                      "label": "同意"
+                    },
+                    {
+                      "label": "不同意"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "e8",
+          "at": 1795840062611,
+          "kind": "status",
+          "actor": {
+            "kind": "bot",
+            "botId": "10000000-0000-0000-0000-000000000001",
+            "chatId": "20000000-0000-0000-0000-000000000001"
+          },
+          "data": {
+            "from": "planned",
+            "to": "needs_you"
+          }
+        },
+        {
+          "id": "e9",
+          "at": 1795840062615,
+          "kind": "commented",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "text": "不同意",
+            "requestId": null,
+            "answers": "e7"
+          }
+        },
+        {
+          "id": "e10",
+          "at": 1795840062615,
+          "kind": "status",
+          "actor": {
+            "kind": "owner"
+          },
+          "data": {
+            "from": "needs_you",
+            "to": "working",
+            "cause": "answer"
+          }
+        }
+      ]
+    }
+  }
+]
