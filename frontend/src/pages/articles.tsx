@@ -31,7 +31,7 @@ export default function Articles() {
     <div className="flex flex-wrap items-baseline gap-3">
       <h1 className="text-2xl font-semibold tracking-tight">文章库</h1>
       {visible && <span className="text-sm text-muted-foreground">{visible.length} 篇</span>}
-      <Link to="/team" className="ml-auto text-sm underline underline-offset-4">查看 AI 商业本体论选题</Link>
+      {topics.data?.some(t => t.id === topicId && t.name === "AI 商业本体论") && <Link to="/team" className="ml-auto text-sm underline underline-offset-4">查看 AI 商业本体论选题</Link>}
     </div>
     <WritingLibrary articles={articles.data ?? []} topics={topics.data ?? []} topicId={topicId}/>
     <div className="flex flex-wrap gap-2">

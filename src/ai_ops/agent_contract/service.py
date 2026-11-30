@@ -7,6 +7,8 @@ drift between entry points.
 
 from __future__ import annotations
 
+from ..content.manager import cancel_editorial_plans, is_personal_edition
+
 import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -665,7 +667,12 @@ class AgentControlPlane:
 
         targets: list[PublicationTarget] = []
         renderer_bindings: dict[Platform, RendererBinding] = {}
+        personal = is_personal_edition(session, article.id)
         for account in accounts:
+            if account.topic_id != article.topic_id and (
+                account.topic_id is not None or personal
+            ):
+                raise AgentContractError("target_project_mismatch", "发布账号不属于稿件所在项目", status_code=409)
             platform = Platform(account.platform)
             if platform not in allowed_platforms:
                 raise AgentContractError(
@@ -674,7 +681,7 @@ class AgentControlPlane:
                     status_code=409,
                 )
             health = AccountHealth(account.health)
-            if health not in _RUNNABLE_ACCOUNT_HEALTH:
+            if health not in _RUNNABLE_ACCOUNT_HEALTH or (personal and health != AccountHealth.HEALTHY):
                 raise AgentContractError(
                     "target_account_unavailable",
                     "A requested account is not currently eligible for publishing",
@@ -748,7 +755,6 @@ class AgentControlPlane:
                     "Only DRAFT content can be planned",
                     status_code=409,
                 )
-            from ..content.manager import cancel_editorial_plans, is_personal_edition
             if is_personal_edition(session, article.id):
                 # Serialize replacement plans with draft edits and the scheduler's article claim.
                 claimed = session.execute(update(Article).where(
@@ -848,6 +854,7 @@ class AgentControlPlane:
             session,
             targets,
             require_runnable=require_runnable_targets,
+            personal=is_personal_edition(session, plan.article_id),
         )
         return _VerifiedPlan(
             content_digest=content_hash,
@@ -1250,6 +1257,7 @@ class AgentControlPlane:
         targets: list[PublicationTarget],
         *,
         require_runnable: bool,
+        personal: bool,
     ) -> dict[int, Account]:
         expected_ids = {target.account_id for target in targets}
         if not targets or len(expected_ids) != len(targets):
@@ -1302,7 +1310,10 @@ class AgentControlPlane:
                         "An approved external account identity changed after approval",
                         status_code=409,
                     )
-            if require_runnable and AccountHealth(account.health) not in _RUNNABLE_ACCOUNT_HEALTH:
+            if require_runnable and (
+                AccountHealth(account.health) not in _RUNNABLE_ACCOUNT_HEALTH
+                or personal and AccountHealth(account.health) != AccountHealth.HEALTHY
+            ):
                 raise AgentContractError(
                     "target_account_unavailable",
                     "An approved target account is no longer eligible",

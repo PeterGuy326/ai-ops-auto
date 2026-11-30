@@ -297,7 +297,7 @@ def test_toutiao_exact_approval_is_replaced_and_cannot_self_approve(tmp_path, mo
         topic = Topic(name="审批测试")
         db.add(topic)
         db.flush()
-        acc = Account(nickname="本人测试账号", platform="toutiao", topic_id=topic.id)
+        acc = Account(nickname="本人测试账号", platform="toutiao", topic_id=topic.id, health="healthy")
         art = Article(
             topic_id=topic.id,
             title="头条标题",
@@ -332,6 +332,18 @@ def test_toutiao_exact_approval_is_replaced_and_cannot_self_approve(tmp_path, mo
             idempotency_key=key,
         )
 
+    with factory.begin() as db:
+        other = Topic(name="第二个项目")
+        db.add(other)
+        db.flush()
+        wrong = Account(nickname="另一个头条号", platform="toutiao", topic_id=other.id, health="healthy")
+        db.add(wrong)
+        db.flush()
+        wrong_id = wrong.id
+    with pytest.raises(AgentContractError) as mismatch:
+        svc.plan_publication(agent, PlanPublicationRequest(content_id=aid, account_ids=[wrong_id], planned_for=at),
+                             idempotency_key="wrong-project-0001")
+    assert mismatch.value.code == "target_project_mismatch"
     old = plan(at, "first-plan-0001")
     approval = svc.request_approval(
         agent, RequestApprovalRequest(plan_id=old.plan_id), idempotency_key="approval-0001"
@@ -367,5 +379,58 @@ def test_toutiao_exact_approval_is_replaced_and_cannot_self_approve(tmp_path, mo
     scheduled = svc.schedule(
         agent, ScheduleRequest(plan_id=new.plan_id), idempotency_key="schedule-new-plan"
     )
+    replay = svc.schedule(agent, ScheduleRequest(plan_id=new.plan_id), idempotency_key="schedule-new-plan")
+    assert replay.job_ids == scheduled.job_ids
     assert len(scheduled.job_ids) == 1
     engine.dispose()
+
+
+def test_project_voice_claim_and_selected_editions(workbench):
+    client, article_id, archive_id = workbench
+    project_a = client.get(f"/articles/{article_id}").json()["topic_id"]
+    project_b = client.post("/topics", json={"name": "另一个项目"}).json()["id"]
+    base = "/news/writing-voices"
+    voice = {"name": "短句", "rules": "原文", "sources": [
+        {"file": str(i), "characters": 4, "content_sha256": str(i) * 64} for i in range(3)
+    ]}
+    assert client.post(base, json=voice).status_code == 422
+    version = client.post(base, params={"topic_id": project_b}, json=voice).json()["version"]
+    assert client.get(base, params={"topic_id": project_a}).json() == []
+    url = f"/articles/{article_id}/editorial"
+    original = client.get(f"/articles/{article_id}").json()
+    stamp = {"updated_at": original["updated_at"]}
+    assert client.post(url + "/polish", json={**stamp, "voice": version}).status_code == 404
+    assert client.post(base + "/analyze", params={"topic_id": project_b},
+                       json={"archive_ids": [archive_id]}).status_code == 422
+    final = client.post(url + "/finalize", json={**stamp, "title": "手工定稿", "body": original["body"]}).json()
+    assert final["revisions"][final["final"]]["source"]["title"] == original["title"]
+    selected = client.post(url + "/editions", json={"updated_at": final["updated_at"], "platforms": ["wechat_mp"]}).json()
+    variants = selected["editions"][final["final"]]
+    assert set(variants) == {"wechat_mp"}
+    more = client.post(url + "/editions", json={"updated_at": selected["updated_at"], "platforms":["toutiao"]}).json()
+    assert more["editions"][final["final"]]["wechat_mp"] == variants["wechat_mp"]
+    other = client.post("/accounts", json={"nickname":"异项目", "platform":"wechat_mp","topic_id":project_b}).json()
+    edition = client.get("/articles/" + str(variants["wechat_mp"])).json()
+    assert client.post(f"/articles/{edition['id']}/exports/{other['id']}", params={"version":edition["updated_at"]}).status_code == 409
+    assert client.get(f"/topics/{project_b}/exports").json() == []
+
+
+def test_claiming_legacy_records_preserves_ids(ui_app):
+    from ai_ops.core.models import Account, WritingVoice
+
+    client, factory = ui_app
+    client.headers.update({"X-API-Key": "prod-ui-secret"})
+    with factory.begin() as db:
+        topic = Topic(name="认领项目")
+        orphan = Account(platform="wechat_mp", nickname="原有公众号")
+        voice = WritingVoice(version="a"*64, name="原有文风", rules="保留原文", sources=[])
+        db.add_all([topic, orphan, voice])
+        db.flush()
+        project_id, account_id, version = topic.id, orphan.id, voice.version
+    for kind, identity in [("accounts", account_id), ("voices", version)]:
+        url = f"/topics/{project_id}/claim/{kind}/{identity}"
+        assert client.post(url).is_success
+        assert client.post(url).status_code == 409
+    assert client.get("/topics/unassigned").json() == {"accounts": [], "voices": []}
+    assert client.get(f"/accounts?topic_id={project_id}").json()[0]["id"] == account_id
+    assert client.get(f"/news/writing-voices?topic_id={project_id}").json()[0]["version"] == version

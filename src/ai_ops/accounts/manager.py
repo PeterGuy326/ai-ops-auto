@@ -59,6 +59,7 @@ def create_account(session: Session, data: AccountIn) -> AccountOut:
 
     a = Account(
         platform=data.platform,
+        platform_identifier=(data.platform_identifier or "").strip() or None,
         nickname=data.nickname,
         profile=profile,
         topic_id=data.topic_id,
@@ -273,6 +274,8 @@ def _to_out(a: Account) -> AccountOut:
     from .health_monitor import get_ban_probe_at
 
     profile = dict(a.profile or {})
+    if a.platform_identifier:
+        profile["platform_identifier"] = a.platform_identifier
     # Legacy databases may contain secrets in profile. Keep runtime compatibility
     # internally, but never project common credential fields back through the API.
     sensitive_fragments = ("password", "passwd", "secret", "token", "cookie", "credential", "api_key")

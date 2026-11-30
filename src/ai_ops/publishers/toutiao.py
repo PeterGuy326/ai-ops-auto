@@ -27,7 +27,7 @@ import random
 import re
 from importlib.metadata import version
 from urllib.parse import urlsplit, urlunsplit
-from xml.etree import ElementTree
+from .article_projection import _body_html, article_projection
 
 from ..config import settings
 from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
@@ -35,7 +35,7 @@ from ..core.schemas import PublishContent, PublishResult
 from ..runtime.playwright_factory import get_async_playwright, get_launch_kwargs
 from ..runtime.receipts import write_publish_receipt
 from .base import (AgentContractAssetRule, AgentContractRendererDescriptor,
-                   AgentContractRendererUnavailable, PublisherBase)
+                   PublisherBase)
 
 
 # ---------------- URL ----------------
@@ -179,11 +179,6 @@ def _has_counts(metadata):
                for field in ("view_count", "comment_count", "like_count", "share_count"))
 
 
-def _body_html(body):
-    import markdown
-    return markdown.markdown(body, extensions=["fenced_code", "tables", "nl2br"])
-
-
 class ToutiaoPublisher(PublisherBase):
     platform = Platform.TOUTIAO
     kind = PublisherKind.SOCIAL_AUTO_UPLOAD  # 复用枚举
@@ -198,26 +193,7 @@ class ToutiaoPublisher(PublisherBase):
             )
 
     def render_agent_contract_payload(self, content):
-        if (content.content_type not in (ContentType.IMAGE_TEXT, ContentType.LONG_ARTICLE)
-                or not content.title.strip() or not content.body.strip() or content.videos or content.tags
-                or content.extra or len(content.images) > 1):
-            raise AgentContractRendererUnavailable("头条送审支持文章正文和最多一张封面")
-        html = _body_html(content.body)
-        allowed = {"p", "br", "hr", "strong", "em", "a", "img", "ul", "ol", "li", "blockquote",
-                   "h1", "h2", "h3", "h4", "h5", "h6", "pre", "code", "table", "thead", "tbody",
-                   "tr", "th", "td"}
-        try:
-            elements = ElementTree.fromstring("<article>" + html + "</article>")
-        except ElementTree.ParseError:
-            raise AgentContractRendererUnavailable("头条正文含无法核对的 HTML") from None
-        for node in list(elements.iter())[1:]:
-            attrs = {"a": {"href", "title"}, "img": {"src", "title", "alt"}, "code": {"class"}}.get(node.tag, set())
-            if node.tag not in allowed or node.attrib.keys() - attrs:
-                raise AgentContractRendererUnavailable("头条正文含不支持的标签或属性")
-            for key in ("href", "src"):
-                if key in node.attrib and urlsplit(node.attrib[key]).scheme not in {"https", "http"}:
-                    raise AgentContractRendererUnavailable("正文链接或配图需要完整的 HTTP(S) 地址")
-        return {"title": content.title, "body_html": html, "cover": bool(content.images)}
+        return article_projection(content)
 
     def _journal(self, content, result):
         write_publish_receipt(job_id=content.job_id, operation_id=content.operation_id,

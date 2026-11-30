@@ -40,6 +40,7 @@ export function CreateAccountForm({
   const [topicId, setTopicId] = useState<string>(
     defaultTopicId ? String(defaultTopicId) : "",
   )
+  const [identifier, setIdentifier] = useState("")
   const [quota, setQuota] = useState<string>("5")
   const [error, setError] = useState<string | null>(null)
 
@@ -63,6 +64,7 @@ export function CreateAccountForm({
     mut.mutate({
       platform,
       nickname: nickname.trim(),
+      platform_identifier: identifier.trim(),
       topic_id: Number(topicId),
       daily_quota: Number(quota) || 5,
     })
@@ -102,10 +104,14 @@ export function CreateAccountForm({
       </div>
 
       <div className="space-y-2">
+        <Label htmlFor="platform-identifier">平台账号标识</Label>
+        <Input id="platform-identifier" maxLength={128} placeholder="例如公众号原始 ID" value={identifier} onChange={e => setIdentifier(e.target.value)}/>
+      </div>
+      <div className="space-y-2">
         <Label htmlFor="account-topic">
           所属专题 * <span className="text-muted-foreground text-xs">（required）</span>
         </Label>
-        <Select value={topicId} onValueChange={setTopicId}>
+        <Select disabled={!!defaultTopicId} value={topicId} onValueChange={setTopicId}>
           <SelectTrigger id="account-topic" className="w-full">
             <SelectValue placeholder="选择一个专题" />
           </SelectTrigger>

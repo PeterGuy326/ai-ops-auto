@@ -22,19 +22,23 @@ import {
 } from "@/components/ui/sidebar";
 
 const NAV = [
+  { title: "创作工作台", url: "/workspace", icon: FileText },
   { title: "总览", url: "/dashboard", icon: LayoutDashboard },
   // 专题作为一等公民：置顶在"账号"/"文章"之前
   { title: "科技热点", url: "/news", icon: Radio },
   { title: "内容路线", url: "/line", icon: Compass },
   { title: "AI 商业本体论", url: "/team", icon: BookOpen },
   { title: "专题", url: "/topics", icon: BookOpen },
-  { title: "账号", url: "/accounts", icon: Users },
+  { title: "账号管理", url: "/accounts", icon: Users },
   { title: "文章", url: "/articles", icon: FileText },
-  { title: "任务", url: "/jobs", icon: ListChecks },
+  { title: "发布审核", url: "/reviews", icon: ListChecks },
+  { title: "发布日历", url: "/calendar", icon: BookOpen },
+  { title: "发布记录", url: "/jobs", icon: ListChecks },
 ];
 
 export function AppSidebar() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const topic = new URLSearchParams(search).get("topic");
 
   return (
     <Sidebar collapsible="icon">
@@ -61,7 +65,7 @@ export function AppSidebar() {
                 return (
                   <SidebarMenuItem key={item.url}>
                     <SidebarMenuButton asChild isActive={isActive}>
-                      <Link to={item.url}>
+                      <Link to={item.url + (topic ? "?topic=" + topic : "")}>
                         <item.icon />
                         <span>{item.title}</span>
                       </Link>

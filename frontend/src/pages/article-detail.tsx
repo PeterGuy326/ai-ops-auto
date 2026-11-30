@@ -1,7 +1,7 @@
 // 稿件详情：首屏 = 标题区（左）+ 封面（右）；正文做阅读排版；操作收进标题区，不散落在各卡片里。
 
 import { Fragment, useEffect, useState, type FormEvent } from "react"
-import { Link, useLocation, useParams } from "react-router-dom"
+import { Link, Navigate, useLocation, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Check, Copy, Download, ExternalLink, FilePenLine, ImageOff, Maximize2, Newspaper, X } from "lucide-react"
 import ReactMarkdown from "react-markdown"
@@ -167,7 +167,7 @@ function Detail({ article }: { article: Article }) {
   const [copied, copy] = useCopy()
   const channel = creatorChannel(article.target_platforms[0])
   const review = article.extra?.editorial_review
-  const lineQ = useQuery({ queryKey: ["editorial-line"], queryFn: api.editorialLine, staleTime: 0 })
+  const lineQ = useQuery({ queryKey: ["editorial-line"], queryFn: api.editorialLine, enabled: !!review, staleTime: 0 })
   const reviewStale = Boolean(review && lineQ.data && review.line_hash !== lineQ.data.line_hash)
   const archive = article.extra?.platform_archive
   const source = article.extra?._tech_news?.source_url
@@ -293,6 +293,11 @@ export default function ArticleDetail() {
   const id = Number(useParams().id)
   const { search } = useLocation()
   const result = useQuery({ queryKey: ["article", id], queryFn: () => api.article(id), retry: false })
+  const params = new URLSearchParams(search)
+  if (result.data && params.get("topic") !== String(result.data.topic_id)) {
+    params.set("topic", String(result.data.topic_id))
+    return <Navigate replace to={"/articles/"+id+"?"+params.toString()}/>
+  }
   const back = `/articles${search}`
   return <section className="mx-auto max-w-6xl space-y-6">
     <Link className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground" to={back}>

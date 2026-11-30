@@ -21,14 +21,16 @@ from __future__ import annotations
 
 import asyncio
 import random
+from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from ..config import settings
-from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
+from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.playwright_factory import get_async_playwright, get_launch_kwargs
-from .base import PublisherBase
+from .base import AgentContractAssetRule, AgentContractRendererDescriptor, PublisherBase
+from .article_projection import article_projection
 
 
 # ---------------- URL ----------------
@@ -107,6 +109,17 @@ async def _random_delay(lo: float = 1.0, hi: float = 3.0) -> None:
 class WechatMpPublisher(PublisherBase):
     platform = Platform.WECHAT_MP
     kind = PublisherKind.SOCIAL_AUTO_UPLOAD  # 复用枚举，无需新增 PublisherKind 项
+
+    def __init__(self):
+        if settings.wechat_mp_reviewed_draft_enabled:
+            self.agent_contract_renderer_descriptor = AgentContractRendererDescriptor(
+                renderer_id="wechat_mp.browser.draft", platform=self.platform, publisher_kind=self.kind,
+                contract_version="1+markdown-" + version("markdown"), adapter_version="1",
+                asset_rules=(AgentContractAssetRule(asset_type=AssetType.IMAGE, min_count=0, max_count=1),),
+            )
+
+    def render_agent_contract_payload(self, content):
+        return {**article_projection(content), "delivery": "draft_only"}
 
     async def login(self, account_id: int, credential: dict) -> bool:
         """打开 mp 后台扫码登录，浏览器状态整体持久化到 user-data-dir。
@@ -274,6 +287,8 @@ class WechatMpPublisher(PublisherBase):
 
         # ---- 解析编辑器根（优先 iframe，再 fallback 主 frame）----
         editor_root = await self._resolve_editor_root(page)
+        if content.exact_approval and not await editor_root.locator(TITLE_INPUT_SELECTOR).count():
+            editor_root = page
 
         # ---- 标题 ----
         try:
@@ -292,7 +307,19 @@ class WechatMpPublisher(PublisherBase):
             extensions=["fenced_code", "tables", "nl2br"],
         )
         try:
-            await self._paste_html_to_editor(page, editor_root, html)
+            if content.exact_approval:
+                await editor_root.locator(CONTENT_EDITOR_SELECTOR).first.evaluate(
+                    """(editor, html) => {
+                        const dt = new DataTransfer();
+                        dt.setData('text/html', html);
+                        editor.focus();
+                        editor.dispatchEvent(new ClipboardEvent('paste', {
+                            clipboardData: dt, bubbles: true, cancelable: true
+                        }));
+                    }""", html,
+                )
+            else:
+                await self._paste_html_to_editor(page, editor_root, html)
         except Exception as e:
             return PublishResult(success=False, error=f"正文粘贴失败: {e}")
         await _random_delay(3, 5)
@@ -310,6 +337,21 @@ class WechatMpPublisher(PublisherBase):
                 # 封面失败 → 整体失败（mp 草稿对封面有强约束，无封面也存不出有效草稿）
                 return PublishResult(success=False, error=f"上传封面失败: {e}")
 
+        if content.exact_approval:
+            projection = self.render_agent_contract_payload(content)
+            title = await editor_root.locator(TITLE_INPUT_SELECTOR).first.input_value()
+            matches = await editor_root.locator(CONTENT_EDITOR_SELECTOR).first.evaluate(
+                """(editor, html) => {
+                    const expected = document.createElement('div');
+                    expected.innerHTML = html;
+                    const blocks = parent => Array.from(parent.childNodes).filter(n =>
+                        n.nodeType !== Node.TEXT_NODE || n.textContent.trim());
+                    const a = blocks(expected), b = blocks(editor);
+                    return a.length === b.length && a.every((node, i) => node.isEqualNode(b[i]));
+                }""", projection["body_html"]
+            )
+            if title != projection["title"] or not matches:
+                return PublishResult(success=False, retryable=False, error="公众号编辑器与获批稿不同")
         # ---- 点「保存为草稿」按钮 ----
         try:
             await editor_root.wait_for_selector(SAVE_DRAFT_BUTTON_SELECTOR, timeout=15000)

@@ -137,6 +137,10 @@ def get_article(session: Session, article_id: int) -> ArticleOut:
 def edit_draft(session: Session, article_id: int, edit: DraftEdit) -> ArticleOut:
     from ..core.time import as_utc_naive
 
+    art = session.get(Article, article_id)
+    history = session.get(ArticleEditorial, article_id)
+    state = history.record if history else {}
+    original = {"title": art.title, "body": art.body} if art and not state.get("parent") else None
     result = session.execute(
         update(Article)
         .where(
@@ -149,6 +153,8 @@ def edit_draft(session: Session, article_id: int, edit: DraftEdit) -> ArticleOut
     article = get_article(session, article_id)
     if result.rowcount != 1:
         raise ValueError("稿件已被修改或已进入审核流程，请重新载入后查看")
+    if original and "original" not in state:
+        session.merge(ArticleEditorial(article_id=article_id, record={**state, "original": original}))
     if is_personal_edition(session, article_id):
         cancel_editorial_plans(session, article_id)
     return article
@@ -211,6 +217,14 @@ def receipt_visibility(job: PublishJob) -> str:
     if job.observations:
         return job.observations[0].visibility
     raw = job.raw_response or {}
+    if raw.get("backfill") and job.status == "success" and (job.platform_post_id or job.platform_url):
+        return "public"
+    if raw.get("outcome_uncertain"):
+        return "unconfirmed"
+    if raw.get("outcome") == "published" and job.platform_url:
+        return "public"
+    if raw.get("publish_errcode") or raw.get("stage") == "rejected":
+        return "rejected"
     if raw.get("stage") == "draft_only":
         return "draft"
     if raw.get("stage") in {"in_review", "pending_review"}:

@@ -223,6 +223,9 @@ def import_published_post(
     if acc is None:
         raise ValueError(f"账号 {account_id} 不存在")
 
+    if topic_id is not None and acc.topic_id is not None and topic_id != acc.topic_id:
+        raise ValueError("回填项目与账号归属不同")
+
     # 幂等去重：按 (account_id, platform_post_id|platform_url)
     if platform_post_id or platform_url:
         existing = session.execute(
@@ -237,7 +240,7 @@ def import_published_post(
             return existing
 
     art = Article(
-        topic_id=topic_id or _get_or_create_backfill_topic(session),
+        topic_id=topic_id or acc.topic_id or _get_or_create_backfill_topic(session),
         title=title,
         body=body,
         content_type=content_type,
@@ -400,6 +403,8 @@ def _resolve_accounts(
             .scalars()
             .all()
         )
+        if set(account_ids) != {row.id for row in rows} or any(row.topic_id not in (None, art.topic_id) for row in rows):
+            raise ValueError("目标账号不存在或属于其他项目")
         blocked = [row for row in rows if AccountHealth(row.health) not in runnable_health]
         if blocked:
             details = ", ".join(f"{row.id}:{AccountHealth(row.health).value}" for row in blocked)
@@ -415,6 +420,7 @@ def _resolve_accounts(
         session.execute(
             select(Account)
             .where(Account.platform.in_([p.value for p in platforms]))
+            .where((Account.topic_id == art.topic_id) | Account.topic_id.is_(None))
             .where(Account.health.in_([health.value for health in runnable_health]))
         )
         .scalars()

@@ -36,9 +36,9 @@ export function adminSession(key?: string): Promise<boolean> {
   return pendingSession ??= openSession().finally(() => { pendingSession = undefined })
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers)
-  if (init?.body) headers.set("Content-Type", "application/json")
+  if (init?.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json")
   const send = () => {
     if (csrf && init?.method && init.method !== "GET") headers.set("X-CSRF-Token", csrf)
     return fetch(`${BASE}${path}`, { ...init, headers })
@@ -52,7 +52,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const error = await res.json().catch(() => ({}))
     throw new Error(typeof error.detail === "string" ? error.detail : `请求失败（${res.status}）`)
   }
-  return res.json() as Promise<T>
+  return res
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await requestResponse(path, init)).json() as Promise<T>
 }
 
 export type TopicCategory = "tech" | "exam" | "sports" | "lifestyle"
@@ -101,7 +105,7 @@ export type Article = {
   };
   publication_links?: { platform: string; url: string }[];
   publication_states?: string[];
-  assets: { id: number; asset_type: string; local_path: string; meta?: { role?: string } }[];
+  assets: { id: number; asset_type: string; local_path: string; meta?: { role?: string; name?: string } }[];
 };
 
 export type ArticleDetail = Article & {
@@ -112,15 +116,18 @@ export type ArticleDetail = Article & {
 export type VoiceSource = { file: string; characters: number; content_sha256: string }
 export type WritingVoice = { version: string; name: string; rules: string; sources: VoiceSource[] }
 type Manuscript = { title: string; body: string }
+export type EditionPlatform = "zhihu" | "toutiao" | "wechat_mp"
+export const editionNames: Record<EditionPlatform,string> = {wechat_mp: "公众号", zhihu: "知乎", toutiao: "头条"}
 export type Editorial = {
+  approval_issue?: string
   archive_body?: string
   images?: { source: number; copy: number }[]
   updated_at: string
   proposal?: { source: Manuscript; body: string; voice: string; diff: string[] } | null
   revisions?: Record<string, Manuscript & { voice: string; source: Manuscript }>
   final?: string
-  editions?: Record<string, Record<"zhihu" | "toutiao", number>>
-  parent?: { id: number; revision: string; voice: string }
+  editions?: Record<string, Partial<Record<EditionPlatform, number>>>
+  parent?: { id: number; revision: string; voice: string | null }
 }
 
 function post<T>(path: string, data: unknown) {
@@ -149,6 +156,7 @@ export type Account = {
   id: number;
   platform: string;
   nickname: string;
+  profile?: {platform_identifier?: string; external_account_id?: string};
   health: string;
   daily_quota: number;
   last_publish_at: string | null;
@@ -158,6 +166,7 @@ export type Account = {
 };
 
 export type AccountCreate = {
+  platform_identifier?: string;
   platform: string;
   nickname: string;
   topic_id: number;
@@ -165,6 +174,7 @@ export type AccountCreate = {
 };
 
 export type Job = {
+  title: string; visibility: string; needs_review: boolean; backfill: boolean;
   id: number;
   article_id: number;
   account_id: number;
@@ -182,8 +192,8 @@ export type Job = {
 export type Observation = { visibility: string; evidence: string; post_id: string | null; url: string | null }
 export type JobEvidence = {
   visibility: string; account_id: number; platform: string; post_id: string | null; url: string | null;
-  error: string | null; outcome_uncertain: boolean; started_at: string | null; finished_at: string | null;
-  windows: { seconds: number; status: string; reason: string | null; counts: { views: number; comments: number; shares: number; likes: number } | null }[];
+  receipt_stage?: string; error: string | null; outcome_uncertain: boolean; started_at: string | null; finished_at: string | null;
+  windows: { seconds: number; status: string; source?:string; publisher?:string; due_at?:string; collected_at?:string; reason: string | null; counts: { views: number; comments: number; shares: number; likes: number } | null }[];
   observations: (Observation & {id: number; checked_at: string})[];
 }
 export type JobComparison = { reason?: string; hypothesis?: string; entries?: {
@@ -250,11 +260,15 @@ async function listArticles(topicId?: number | null): Promise<Article[]> {
 // ---------- Jobs ----------
 
 async function listJobs(topicId?: number | null): Promise<Job[]> {
-  const arr = await request<Job[]>("/jobs")
-  if (topicId != null) {
-    return arr.filter((j) => j.topic_id === topicId)
+  const qs = new URLSearchParams({limit: "100"})
+  if (topicId != null) qs.set("topic_id", String(topicId))
+  const jobs: Job[] = []
+  for (;;) {
+    qs.set("offset", String(jobs.length))
+    const page = await request<Job[]>("/jobs?" + qs)
+    jobs.push(...page)
+    if (page.length < 100) return jobs
   }
-  return arr
 }
 
 export type NewsDesk = {
@@ -300,7 +314,7 @@ export type EditorialLine = {
 export const api = {
   presenterStatus: (id: number) => request<PresenterStatus>(`/articles/${id}/presenter/status`),
   renderPresenter: (id: number) => request<PresenterStatus>(`/articles/${id}/presenter`, { method: "POST" }),
-  newsLoginOptions: () => request<Record<string, { method: "browser" | "official" | "configured"; metrics: boolean }>>("/news/login-options"),
+  newsLoginOptions: () => request<Record<string, { method: "browser" | "official" | "configured"; metrics: boolean; reviewed_delivery: "draft" | "submit" | null }>>("/news/login-options"),
   newsDesk: () => request<NewsDesk>("/news/desk"),
   newsTeam: () => request<NewsTeam>("/news/team"),
   editorialLine: () => request<EditorialLine>("/news/editorial-line"),
@@ -324,30 +338,45 @@ export const api = {
     if (!result.ok) throw new Error(result.error ?? "登录未成功")
     return id
   },
-  checkAccounts: () => request<{count: number}>("/accounts/health-check", {method: "POST"}),
+  checkAccounts: (topic?: number | null) => request<{count: number}>("/accounts/health-check" + (topic ? "?topic_id=" + topic : ""), {method: "POST"}),
   articles: (topicId?: number | null) => listArticles(topicId),
   openPlatformDraft: (id: number) => request<{ opened: boolean }>(`/articles/${id}/platform-draft`, { method: "POST" }),
   article: (id: number) => request<ArticleDetail>(`/articles/${id}`),
   createManuscript: (topic_id: number, title: string, body: string) =>
     post<ArticleDetail>("/articles", { topic_id, title, body, content_type: "long_article" }),
-  voices: () => request<WritingVoice[]>("/news/writing-voices"),
-  analyzeVoice: (samples: { name: string; body: string }[], archive_ids: number[]) =>
-    post<Pick<WritingVoice, "rules" | "sources">>("/news/writing-voices/analyze", { samples, archive_ids }),
+  unassigned: () => request<Record<"voices" | "accounts", {id: string | number; name: string}[]>>("/topics/unassigned"),
+  claim: (topic: number, kind: string, id: string | number) => post("/topics/" + topic + "/claim/" + kind + "/" + id, {}),
+  voices: (topic: number) => request<WritingVoice[]>("/news/writing-voices?topic_id=" + topic),
+  analyzeVoice: (samples: { name: string; body: string }[], archive_ids: number[], topic: number) =>
+    post<Pick<WritingVoice, "rules" | "sources">>("/news/writing-voices/analyze?topic_id=" + topic, { samples, archive_ids }),
   saveArchiveBody: (id: number, updated_at: string, body: string) =>
     request<{saved: boolean}>(`/articles/${id}/editorial/archive-body`, { method: "PUT", body: JSON.stringify({ updated_at, body }) }),
-  saveVoice: (voice: Omit<WritingVoice, "version">) => post<WritingVoice>("/news/writing-voices", voice),
+  saveVoice: (voice: Omit<WritingVoice, "version">, topic: number) => post<WritingVoice>("/news/writing-voices?topic_id=" + topic, voice),
   editorial: (id: number) => request<Editorial>(`/articles/${id}/editorial`),
+  projectPlans: (id: number) => request<{id:number; article_id:number; title:string; state:string; planned_for:string; account_ids:number[]}[]>("/topics/"+id+"/publication-plans"),
   editionApprovals: (id: number) => request<{id: string; state: string; plan_id: string}[]>(`/articles/${id}/editorial/approvals`),
   polish: (id: number, updated_at: string, voice: string) =>
     post<Editorial>(`/articles/${id}/editorial/polish`, { updated_at, voice }),
   finalize: (id: number, updated_at: string, title: string, body: string) =>
     post<Editorial>(`/articles/${id}/editorial/finalize`, { updated_at, title, body }),
-  editions: (id: number, updated_at: string) =>
-    post<Editorial>(`/articles/${id}/editorial/editions`, { updated_at }),
+  uploadImage: (id: number, updated_at: string, file: File) => {
+    const form = new FormData(); form.append("file", file); form.append("updated_at", updated_at)
+    return request<Editorial>(`/articles/${id}/editorial/source-images`, {method:"POST",body:form})
+  },
+  editions: (id: number, updated_at: string, platforms: EditionPlatform[]) =>
+    post<Editorial>(`/articles/${id}/editorial/editions`, { updated_at, platforms }),
   selectImages: (id: number, updated_at: string, asset_ids: number[]) =>
     request<Editorial>(`/articles/${id}/editorial/images`, { method: "PUT", body: JSON.stringify({ updated_at, asset_ids }) }),
   saveDraft: (id: number, edit: Pick<ArticleDetail, "title" | "body" | "updated_at">) =>
     request<ArticleDetail>(`/articles/${id}`, { method: "PATCH", body: JSON.stringify(edit) }),
+  exports: (topic: number) => request<{id:number; article_id:number; account_id:number; title:string; created_at:string; version:string}[]>("/topics/"+topic+"/exports"),
+  exportEdition: async (article: ArticleDetail, account: number) => {
+    const res = await requestResponse("/articles/"+article.id+"/exports/"+account+"?version="+encodeURIComponent(article.updated_at), {method:"POST"})
+    const url=URL.createObjectURL(await res.blob())
+    const link=document.createElement("a")
+    link.href=url; link.download=article.title+".zip"; link.click()
+    setTimeout(()=>URL.revokeObjectURL(url),60000)
+  },
   jobs: (topicId?: number | null) => listJobs(topicId),
   jobEvidence: (id: number) => request<JobEvidence>(`/jobs/${id}/evidence`),
   jobComparison: (id: number, seconds: number) => request<JobComparison>(`/jobs/${id}/comparison?seconds=${seconds}`),

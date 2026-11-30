@@ -42,7 +42,7 @@ export default function Accounts() {
   const refresh = async () => {
     await Promise.all([client.invalidateQueries({queryKey: ["accounts"]}), client.invalidateQueries({queryKey: ["news-desk"]})])
   }
-  const probe = useMutation({mutationFn: api.checkAccounts, onSuccess: refresh})
+  const probe = useMutation({mutationFn: () => api.checkAccounts(topicId), onSuccess: refresh})
   const login = useMutation({mutationFn: api.loginAccount, onSuccess: refresh})
   const options = useQuery({queryKey: ["news-login-options"], queryFn: api.newsLoginOptions})
   const [loginPlatform, setLoginPlatform] = useState<string>()
@@ -53,7 +53,6 @@ export default function Accounts() {
   })
   const topicsQ = useQuery({ queryKey: ["topics"], queryFn: () => api.topics() })
   const topicMap = new Map(topicsQ.data?.map((t) => [t.id, t]) ?? [])
-  const newsTopic = topicsQ.data?.find(t => t.name === "科技热点")
   const currentTopic = topicId ? topicMap.get(topicId) : null
   const [open, setOpen] = useState(false)
 
@@ -69,7 +68,7 @@ export default function Accounts() {
             </p>
           )}
         </div>
-        <div className="ml-auto"><Button variant="outline" disabled={probe.isPending || login.isPending} onClick={() => probe.mutate()}>{probe.isPending ? "探活中…" : "检查全部账号"}</Button></div>
+        <div className="ml-auto"><Button variant="outline" disabled={probe.isPending || login.isPending} onClick={() => probe.mutate()}>{probe.isPending ? "探活中…" : topicId ? "检查本项目账号" : "检查全部账号"}</Button></div>
         <Dialog open={open} onOpenChange={next => { if (!next) setLoginPlatform(undefined); setOpen(next) }}>
           <DialogTrigger asChild>
             <Button>
@@ -86,7 +85,7 @@ export default function Accounts() {
             <CreateAccountForm
               key={loginPlatform ?? "new"}
               loginPlatform={loginPlatform}
-              defaultTopicId={topicId ?? (loginPlatform ? newsTopic?.id : undefined)}
+              defaultTopicId={topicId}
               onCreated={id => { setOpen(false); if (loginPlatform) login.mutate(id); setLoginPlatform(undefined) }}
               onCancel={() => {setOpen(false); setLoginPlatform(undefined)}}
             />
@@ -103,7 +102,7 @@ export default function Accounts() {
             return <section key={key} className="flex flex-col items-start gap-2 rounded-lg border p-4">
               <h2 className="font-semibold">{channel.name}</h2>
               <p className="text-sm text-muted-foreground">{channel.auth}</p>
-              {mode && <p className="text-sm">{mode.method === "official" ? "本机交付素材，在创作台完成上传。" : mode.method === "browser" ? "支持连接本机账号。" : "已有适配器，可在下方账号列表验证凭证。"}{mode.metrics ? "有回采接口，需实际发布记录验证。" : "当前接入路径尚无自动数据回采。"}</p>}
+              {mode && <p className="text-sm">{mode.method === "official" ? "本机交付素材，在创作台完成上传。" : mode.method === "browser" ? "支持连接本机账号。" : "已有适配器，可在下方账号列表验证凭证。"}{mode.reviewed_delivery === "draft" ? "获批后可保存至草稿箱。" : mode.reviewed_delivery === "submit" ? "已启用审核排程通道。" : "可导出素材包。"}{mode.metrics ? "有回采接口，需实际发布记录验证。" : "当前接入路径尚无自动数据回采。"}</p>}
               <div className="mt-auto flex flex-wrap gap-2 pt-1"><Button asChild size="sm" variant="outline"><a href={channel.url} target="_blank" rel="noreferrer">{channel.entry}</a></Button>
                 {mode?.method === "browser" && data && accounts.length <= 1 && <Button size="sm" disabled={login.isPending || probe.isPending} onClick={() => {
                   if (accounts.length) login.mutate(accounts[0].id)
@@ -148,7 +147,7 @@ export default function Accounts() {
                       <TableCell>
                         <Badge variant="outline">{a.platform}</Badge>
                       </TableCell>
-                      <TableCell className="font-medium">{a.nickname}</TableCell>
+                      <TableCell className="font-medium">{a.nickname}<div className="text-xs text-muted-foreground">{a.profile?.platform_identifier || a.profile?.external_account_id || "未登记平台标识"}</div></TableCell>
                       <TableCell>
                         {t ? (
                           <span className="inline-flex items-center gap-1">
@@ -173,8 +172,8 @@ export default function Accounts() {
                           ? new Date(a.last_publish_at).toLocaleString("zh-CN")
                           : "—"}
                       </TableCell>
-                      <TableCell>{options.data?.[a.platform]?.method === "official" ? <a href={creatorChannel(a.platform)?.url} target="_blank" rel="noreferrer" className="underline">去创作台登录</a> : <Button size="sm" variant="outline" disabled={login.isPending || probe.isPending} onClick={() => login.mutate(a.id)}>
-                        {login.isPending && login.variables === a.id ? "等待登录…" : "验证或登录"}</Button>}</TableCell>
+                      <TableCell>{options.data?.[a.platform]?.method === "official" && creatorChannel(a.platform) ? <a href={creatorChannel(a.platform)?.url} target="_blank" rel="noreferrer" className="underline">去创作台登录</a> : options.data?.[a.platform] && options.data[a.platform].method !== "official" ? <Button size="sm" variant="outline" disabled={login.isPending || probe.isPending} onClick={() => login.mutate(a.id)}>
+                        {login.isPending && login.variables === a.id ? "等待登录…" : "验证或登录"}</Button> : "待配置通道"}</TableCell>
                     </TableRow>
                   )
                 })}

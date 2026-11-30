@@ -13,7 +13,7 @@ async function readFile(file: File) {
   catch { throw new Error(file.name + " 无法读取，请选择 UTF-8 编码的全文文本。") }
 }
 
-function VoiceForm({ articles, voices }: { articles: Article[]; voices: WritingVoice[] }) {
+function VoiceForm({ articles, voices, topicId }: { topicId: number; articles: Article[]; voices: WritingVoice[] }) {
   const client = useQueryClient()
   const [files, setFiles] = useState<File[]>([])
   const [archiveIds, setArchiveIds] = useState<number[]>([])
@@ -25,11 +25,11 @@ function VoiceForm({ articles, voices }: { articles: Article[]; voices: WritingV
   const count = files.length + archiveIds.length
   const analyze = useMutation({
     mutationFn: async () => api.analyzeVoice(await Promise.all(files.map(async file =>
-      ({ name: file.name, body: await readFile(file) }))), archiveIds),
+      ({ name: file.name, body: await readFile(file) }))), archiveIds, topicId),
     onSuccess: data => { setRules(data.rules); setSources(data.sources); setSavedVersion("") },
   })
   const save = useMutation({
-    mutationFn: () => api.saveVoice({ name, rules, sources }),
+    mutationFn: () => api.saveVoice({ name, rules, sources }, topicId),
     onSuccess: async voice => { setSavedVersion(voice.version); await client.invalidateQueries({ queryKey: ["voices"] }) },
   })
   const busy = analyze.isPending || save.isPending
@@ -77,12 +77,12 @@ function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?: number
   const [body, setBody] = useState("")
   const save = useMutation({
     mutationFn: () => api.createManuscript(Number(topic), title.trim(), body),
-    onSuccess: a => { void client.invalidateQueries({ queryKey: ["articles"] }); navigate("/articles/" + a.id) },
+    onSuccess: a => { void client.invalidateQueries({ queryKey: ["articles"] }); navigate("/articles/" + a.id + "?topic=" + a.topic_id) },
   })
   return <form className="space-y-3" onSubmit={e => { e.preventDefault(); save.mutate() }}>
     <Label htmlFor="manuscript-topic">所属专题</Label>
     <select className="block w-full rounded-md border bg-background p-2" id="manuscript-topic" required value={topic} onChange={e => setTopic(e.target.value)}>
-      <option value="">选择专题</option>{topics.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+      <option value="">选择专题</option>{topics.filter(t => !topicId || t.id === topicId).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
     </select>
     <Label htmlFor="manuscript-title">原稿标题</Label><Input id="manuscript-title" required maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
     <Label htmlFor="manuscript-body">原稿全文</Label><Textarea id="manuscript-body" required rows={8} value={body} onChange={e => setBody(e.target.value)}/>
@@ -93,13 +93,13 @@ function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?: number
 
 export function WritingLibrary({ articles, topics, topicId }: { articles: Article[]; topics: Topic[]; topicId?: number | null }) {
   const [tab, setTab] = useState<"voice" | "draft" | null>(null)
-  const voices = useQuery({ queryKey: ["voices"], queryFn: api.voices, enabled: tab === "voice" })
+  const voices = useQuery({ queryKey: ["voices", topicId], queryFn: () => api.voices(topicId!), enabled: tab === "voice" && !!topicId })
   return <div className="space-y-4">
     <div className="flex gap-2"><Button aria-expanded={tab === "draft"} onClick={() => setTab(tab === "draft" ? null : "draft")}>新建原稿</Button>
-      <Button variant="outline" aria-expanded={tab === "voice"} onClick={() => setTab(tab === "voice" ? null : "voice")}>个人文风档案</Button></div>
+      <Button variant="outline" disabled={!topicId} title={topicId ? undefined : "先选择创作项目"} aria-expanded={tab === "voice"} onClick={() => setTab(tab === "voice" ? null : "voice")}>个人文风档案</Button></div>
     {tab && <div className="max-w-3xl rounded-lg border bg-card p-5">
       {tab === "draft" ? <ManuscriptForm topics={topics} topicId={topicId}/> : <>
-        <QueryError error={voices.error}/><VoiceForm articles={articles} voices={voices.data ?? []}/></>}
+        <QueryError error={voices.error}/><VoiceForm topicId={topicId!} articles={articles} voices={voices.data ?? []}/></>}
     </div>}
   </div>
 }

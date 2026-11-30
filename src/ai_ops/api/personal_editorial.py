@@ -4,10 +4,12 @@ from collections import Counter
 from datetime import UTC, datetime
 from difflib import unified_diff
 import re
-from typing import Annotated
+from typing import Annotated, Literal
+from pathlib import Path
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form
+from pydantic import BaseModel, Field, StringConstraints, create_model
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -18,6 +20,8 @@ from ..config import settings
 from ..content.manager import cancel_editorial_plans
 from ..core.enums import ArticleStatus, ContentType
 from ..core.models import (
+    Account,
+    Topic,
     ApprovalRequest,
     Article,
     ArticleEditorial,
@@ -39,6 +43,41 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 SourceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 Version = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+def project(db, topic_id):
+    if topic_id is None:
+        ids = list(db.scalars(select(Topic.id).limit(2)))
+        if len(ids) == 1:
+            return ids[0]
+        raise HTTPException(422, "请选择创作项目")
+    if db.get(Topic, topic_id) is None:
+        raise HTTPException(404, "项目不存在")
+    return topic_id
+
+
+@router.get("/topics/unassigned")
+def unassigned(db: DB):
+    return {
+        "voices": [{"id": v.version, "name": v.name} for v in db.scalars(
+            select(WritingVoice).where(WritingVoice.topic_id.is_(None)))],
+        "accounts": [{"id": a.id, "name": a.nickname} for a in db.scalars(
+            select(Account).where(Account.topic_id.is_(None)))],
+    }
+
+
+@router.post("/topics/{topic_id}/claim/{kind}/{identity}")
+def claim(topic_id: int, kind: str, identity: str, db: DB):
+    project(db, topic_id)
+    if kind == "voices":
+        model, key = WritingVoice, WritingVoice.version == identity
+    elif kind == "accounts" and identity.isdecimal():
+        model, key = Account, Account.id == int(identity)
+    else:
+        raise HTTPException(422, "未知记录")
+    if db.execute(update(model).where(key, model.topic_id.is_(None)).values(topic_id=topic_id)).rowcount != 1:
+        raise HTTPException(409, "记录已归属或不存在")
+    return {"saved": True}
 
 
 class Sample(BaseModel):
@@ -77,12 +116,13 @@ async def generate(schema, instruction, payload):
 
 
 @router.post("/news/writing-voices/analyze")
-async def analyze_voice(data: Corpus, db: DB):
+async def analyze_voice(data: Corpus, db: DB, topic_id: int | None = None):
+    topic_id = project(db, topic_id)
     samples = list(data.samples)
     for article_id in data.archive_ids:
         archive = db.get(Article, article_id)
         body = record(db, article_id).get("archive_body")
-        if not archive or not body:
+        if not archive or archive.topic_id != topic_id or not body:
             raise HTTPException(422, "历史归档需要先补录全文")
         samples.append(Sample(name=archive.title, body=body))
     if not 3 <= len(samples) <= 5:
@@ -106,8 +146,8 @@ async def analyze_voice(data: Corpus, db: DB):
 
 
 @router.post("/news/writing-voices")
-def save_voice(data: Voice, db: DB):
-    payload = data.model_dump()
+def save_voice(data: Voice, db: DB, topic_id: int | None = None):
+    payload = {**data.model_dump(), "topic_id": project(db, topic_id)}
     if len({s.content_sha256 for s in data.sources}) != len(data.sources):
         raise HTTPException(422, "代表作中含有重复正文")
     version = canonical_sha256(payload)
@@ -123,9 +163,10 @@ def save_voice(data: Voice, db: DB):
 
 
 @router.get("/news/writing-voices")
-def voices(db: DB):
+def voices(db: DB, topic_id: int | None = None):
+    topic_id = project(db, topic_id)
     rows = db.scalars(
-        select(WritingVoice).order_by(WritingVoice.created_at.desc(), WritingVoice.version)
+        select(WritingVoice).where(WritingVoice.topic_id == topic_id).order_by(WritingVoice.created_at.desc(), WritingVoice.version)
     )
     return [
         {"version": v.version, "name": v.name, "rules": v.rules, "sources": v.sources} for v in rows
@@ -178,9 +219,10 @@ class PlatformCopy(BaseModel):
     body: Text
 
 
-class Editions(BaseModel):
-    zhihu: PlatformCopy
-    toutiao: PlatformCopy
+class EditionSelection(Revision):
+    platforms: list[Literal["wechat_mp", "zhihu", "toutiao"]] = Field(
+        default_factory=lambda: ["zhihu", "toutiao"], min_length=1, max_length=3
+    )
 
 
 class ImageSelection(Revision):
@@ -201,6 +243,52 @@ def copy_image(db, article_id, source):
     db.add(image)
     db.flush()
     return image.id
+
+
+@router.post("/articles/{article_id}/editorial/source-images")
+async def add_source_image(article_id: int, file: UploadFile, db: DB, updated_at: Annotated[datetime, Form()]):
+    art = draft(db, article_id, updated_at)
+    state = record(db, article_id)
+    if state.get("parent"):
+        raise HTTPException(409, "请先在母稿中上传配图")
+    data = await file.read(8 * 1024 * 1024 + 1)
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(413, "图片超过 8 MB")
+    if data.startswith(bytes.fromhex("89504e470d0a1a0a")):
+        suffix = ".png"
+    elif data.startswith(bytes.fromhex("ffd8ff")):
+        suffix = ".jpg"
+    else:
+        raise HTTPException(422, "请选择 PNG 或 JPEG 图片")
+    # Exact approval can bind uploaded files on hosts supporting the verified vault.
+    import os
+    if os.name == "posix":
+        from tempfile import NamedTemporaryFile
+        from ..agent_contract.assets import AssetVaultError, import_asset_to_vault
+        root = settings.agent_asset_import_root
+        root.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=root, suffix=suffix) as source:
+            source.write(data)
+            source.flush()
+            try:
+                item = import_asset_to_vault(source.name, import_root=root, vault_root=settings.agent_asset_vault_root)
+            except AssetVaultError as exc:
+                raise HTTPException(409, "无法保存审核素材，请检查素材库配置") from exc
+        db.add(Asset(article_id=art.id, asset_type="image", source="user_upload", local_path=str(item.vault_path),
+                     storage_kind="agent_vault_v1", content_sha256=item.sha256, size_bytes=item.size_bytes,
+                     meta={"name": Path(file.filename or "图片").name}))
+        return save_record(db, art, updated_at, state)
+    directory = settings.data_dir / "assets" / "manuscripts" / str(art.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (uuid4().hex + suffix)
+    path.write_bytes(data)
+    try:
+        db.add(Asset(article_id=art.id, asset_type="image", source="user_upload",
+                     local_path=str(path.resolve()), meta={"name": Path(file.filename or "图片").name}))
+        return save_record(db, art, updated_at, state)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def draft(db, article_id, revision):
@@ -238,7 +326,16 @@ def save_record(db, art, revision, state, **fields):
     db.merge(ArticleEditorial(article_id=art.id, record=state))
     db.flush()
     db.refresh(art)
-    return {"updated_at": art.updated_at, **state}
+    return editor_view(art, state)
+
+
+def editor_view(art, state):
+    result = {"updated_at": art.updated_at, **state}
+    if state.get("parent") and any(a.storage_kind != "agent_vault_v1" for a in art.assets):
+        result["approval_issue"] = (
+            "本版含未进入可校验素材库的配图。可按账号导出，或在支持 POSIX 素材校验的部署上传后送审。"
+        )
+    return result
 
 
 def manuscript(art):
@@ -250,7 +347,7 @@ def editorial_state(article_id: int, db: DB):
     art = db.get(Article, article_id)
     if art is None:
         raise HTTPException(404, "稿件不存在")
-    return {"updated_at": art.updated_at, **record(db, article_id)}
+    return editor_view(art, record(db, article_id))
 
 
 @router.put("/articles/{article_id}/editorial/images")
@@ -270,7 +367,7 @@ def select_images(article_id: int, data: ImageSelection, db: DB):
     ):
         raise HTTPException(422, "配图必须来自该母稿且不能重复")
     if data.asset_ids == [item["source"] for item in state.get("images", [])]:
-        return {"updated_at": art.updated_at, **state}
+        return editor_view(art, state)
     old = {item["copy"] for item in state.get("images", [])}
     for asset in art.assets:
         if asset.id in old:
@@ -279,6 +376,17 @@ def select_images(article_id: int, data: ImageSelection, db: DB):
     saved = save_record(db, art, data.updated_at, {**state, "images": images})
     cancel_editorial_plans(db, art.id)
     return saved
+
+
+@router.get("/topics/{topic_id}/publication-plans")
+def project_plans(topic_id: int, db: DB):
+    rows = db.execute(select(PublicationPlan, Article.title)
+                      .join(Article, Article.id == PublicationPlan.article_id)
+                      .where(Article.topic_id == topic_id)
+                      .order_by(PublicationPlan.planned_for, PublicationPlan.id))
+    return [{"id": p.id, "article_id": p.article_id, "title": title, "state": p.state,
+             "planned_for": p.planned_for, "account_ids": [t["account_id"] for t in p.targets]}
+            for p, title in rows]
 
 
 @router.get("/articles/{article_id}/editorial/approvals")
@@ -309,7 +417,7 @@ async def polish(article_id: int, data: Polish, db: DB):
     if state.get("parent") or not art.body.strip():
         raise HTTPException(409, "请在有正文的母稿上润色")
     voice = db.get(WritingVoice, data.voice)
-    if voice is None:
+    if voice is None or voice.topic_id != art.topic_id:
         raise HTTPException(404, "文风版本不存在")
     # Preserve untouched paragraphs and all original separators, even after 1,000 characters.
     parts = re.split(r"(\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*)", art.body)
@@ -343,25 +451,28 @@ def finalize(article_id: int, data: DraftEdit, db: DB):
     art = draft(db, article_id, data.updated_at)
     state = record(db, art.id)
     proposal = state.get("proposal")
-    if not proposal or proposal["source"] != manuscript(art):
+    if state.get("parent"):
+        raise HTTPException(409, "请选择母稿")
+    if proposal and proposal["source"] != manuscript(art):
         raise HTTPException(409, "原稿已变更或缺少润色建议，请重新润色")
     if not data.body.strip():
         raise HTTPException(422, "定稿正文不能为空")
-    final = {"title": data.title, "body": data.body, "voice": proposal["voice"]}
+    final = {"title": data.title, "body": data.body, "voice": proposal["voice"] if proposal else None}
     revision = canonical_sha256(final)
-    revisions = {**state.get("revisions", {}), revision: {**final, "source": proposal["source"]}}
+    original = state.get("original") or (proposal["source"] if proposal else manuscript(art))
+    revisions = {**state.get("revisions", {}), revision: {**final, "source": original}}
     return save_record(
         db,
         art,
         data.updated_at,
-        {**state, "proposal": None, "final": revision, "revisions": revisions},
+        {**state, "original": original, "proposal": None, "final": revision, "revisions": revisions},
         title=data.title,
         body=data.body,
     )
 
 
 @router.post("/articles/{article_id}/editorial/editions")
-async def editions(article_id: int, data: Revision, db: DB):
+async def editions(article_id: int, data: EditionSelection, db: DB):
     art = draft(db, article_id, data.updated_at)
     state = record(db, art.id)
     revision = state.get("final")
@@ -369,18 +480,26 @@ async def editions(article_id: int, data: Revision, db: DB):
     if not saved or any(saved[k] != value for k, value in manuscript(art).items()):
         raise HTTPException(409, "请先确认当前母稿的定稿")
     existing = state.get("editions", {})
-    if revision in existing:
-        return {"updated_at": art.updated_at, **state}
-    voice = db.get(WritingVoice, saved["voice"])
-    copies = await generate(
-        Editions,
-        "根据完整母稿生成知乎版和头条版的标题及 Markdown 正文。"
-        "知乎从读者的问题切入，头条突出事件和具体细节。保留作者观点、事实、"
-        "数字、原文引语、链接和图片，不增加事实。各版本保留母稿中的每一个数值和引文。",
-        {"母稿": manuscript(art), "文风": voice.rules},
-    )
-    ids = {}
-    for platform, copy in copies.model_dump().items():
+    ids = dict(existing.get(revision, {}))
+    missing = [key for key in dict.fromkeys(data.platforms) if key not in ids]
+    if not missing:
+        return editor_view(art, state)
+    copies = {}
+    if "wechat_mp" in missing:
+        copies["wechat_mp"] = manuscript(art)
+    targets = [key for key in missing if key != "wechat_mp"]
+    if targets:
+        voice = db.get(WritingVoice, saved["voice"]) if saved["voice"] else None
+        if saved["voice"] and (not voice or voice.topic_id != art.topic_id):
+            raise HTTPException(409, "请先确认所用文风的项目归属，或使用本项目文风重新定稿")
+        schema = create_model("PlatformEditions", **{key: (PlatformCopy, ...) for key in targets})
+        generated = await generate(
+            schema, "按所选平台分别生成标题及 Markdown 正文。知乎从读者问题切入，头条突出具体细节。"
+            "保留观点、事实、所有数字、引文、链接和图片，不增加事实。",
+            {"母稿": manuscript(art), "文风": voice.rules if voice else "", "平台": targets},
+        )
+        copies.update(generated.model_dump())
+    for platform, copy in copies.items():
         check_facts(art.title + "\n" + art.body, copy["title"] + "\n" + copy["body"])
         variant = Article(
             topic_id=art.topic_id,
@@ -400,7 +519,7 @@ async def editions(article_id: int, data: Revision, db: DB):
                 article_id=variant.id,
                 record={
                     "images": images,
-                    "parent": {"id": art.id, "revision": revision, "voice": voice.version},
+                    "parent": {"id": art.id, "revision": revision, "voice": saved["voice"]},
                 },
             )
         )

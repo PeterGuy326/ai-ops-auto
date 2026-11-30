@@ -82,9 +82,21 @@ class Article(Base):
     publication_plans: Mapped[list["PublicationPlan"]] = relationship(back_populates="article")
 
 
+class EditionExport(Base):
+    __tablename__ = "edition_exports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"))
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    title: Mapped[str] = mapped_column(String(256))
+    version: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
 class WritingVoice(Base):
     __tablename__ = "writing_voices"
 
+    topic_id: Mapped[Optional[int]] = mapped_column(ForeignKey("topics.id"), nullable=True)
     version: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
     rules: Mapped[str] = mapped_column(Text)
@@ -132,6 +144,9 @@ class Asset(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
+    __table_args__ = (Index("uq_accounts_platform_identifier", "platform", "platform_identifier", unique=True),)
+
+    platform_identifier: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     platform: Mapped[Platform] = mapped_column(String(32))

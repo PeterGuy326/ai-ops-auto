@@ -15,7 +15,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.exc import IntegrityError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..accounts import manager as account_mgr
@@ -37,7 +38,7 @@ from .auth import (
 )
 from ..content import manager as content_mgr
 from ..core.enums import ArticleStatus, ContentType, JobStatus, Platform
-from ..core.models import Account, Article, Asset, PublishJob, Topic
+from ..core.models import Account, Article, Asset, EditionExport, PublishJob, Topic
 from ..core.schemas import (
     AccountIn,
     AccountOut,
@@ -233,7 +234,10 @@ if _FRONTEND_DIST.exists():
 
 @app.post("/topics", response_model=TopicOut, dependencies=[Depends(require_api_key)])
 def api_create_topic(data: TopicIn, s: Session = Depends(get_session)):
-    return content_mgr.create_topic(s, data)
+    try:
+        return content_mgr.create_topic(s, data)
+    except IntegrityError:
+        raise HTTPException(409, "项目名称已存在") from None
 
 
 @app.get("/topics", response_model=list[TopicStats], dependencies=[Depends(require_api_key)])
@@ -250,6 +254,8 @@ def api_list_topics(s: Session = Depends(get_session)):
 def api_update_topic(topic_id: int, data: TopicUpdate, s: Session = Depends(get_session)):
     try:
         return content_mgr.update_topic(s, topic_id, data)
+    except IntegrityError:
+        raise HTTPException(409, "项目名称已存在") from None
     except ValueError as e:
         raise HTTPException(404, str(e))
 
@@ -602,6 +608,34 @@ def api_article_cover(article_id: int, s: Session = Depends(get_session)):
     })
 
 
+@app.post("/articles/{article_id}/exports/{account_id}", dependencies=[Depends(require_api_key)])
+def export_edition(article_id: int, account_id: int, version: str, s: Session = Depends(get_session)):
+    from datetime import datetime
+    from ..core.time import as_utc_naive
+
+    art = s.get(Article, article_id)
+    account = s.get(Account, account_id)
+    if not art or not account or account.topic_id != art.topic_id or account.platform not in art.target_platforms:
+        raise HTTPException(409, "目标账号不属于本项目或平台")
+    try:
+        expected = as_utc_naive(datetime.fromisoformat(version))
+    except ValueError:
+        raise HTTPException(422, "稿件版本无效") from None
+    if expected != art.updated_at:
+        raise HTTPException(409, "稿件已修改，请刷新后导出")
+    response = download_article(article_id, s)
+    s.add(EditionExport(article_id=art.id, account_id=account.id, title=art.title, version=art.updated_at))
+    return response
+
+
+@app.get("/topics/{topic_id}/exports", dependencies=[Depends(require_api_key)])
+def project_exports(topic_id: int, s: Session = Depends(get_session)):
+    rows = s.scalars(select(EditionExport).join(Article, Article.id == EditionExport.article_id)
+                     .where(Article.topic_id == topic_id).order_by(EditionExport.id.desc()))
+    return [{"id": r.id, "article_id": r.article_id, "account_id": r.account_id, "title": r.title,
+             "version": r.version, "created_at": r.created_at} for r in rows]
+
+
 @app.get("/articles/{article_id}/download", dependencies=[Depends(require_api_key)])
 def download_article(article_id: int, s: Session = Depends(get_session)):
     import json
@@ -620,6 +654,29 @@ def download_article(article_id: int, s: Session = Depends(get_session)):
     try:
         with ZipFile(archive, "w") as bundle:
             bundle.writestr("正文.txt", f"{article.title}\n\n{article.body}\n".encode("utf-8-sig"))
+            if "wechat_mp" in (article.target_platforms or []):
+                from html import escape
+                from ..publishers.article_projection import article_projection
+                from ..publishers.base import AgentContractRendererUnavailable
+                from ..core.schemas import PublishContent
+
+                paragraphs = "".join(
+                    '<p style="margin:0 0 16px">' + escape(block).replace("\n", "<br>") + "</p>"
+                    for block in article.body.split("\n\n")
+                )
+                try:
+                    projection = article_projection(PublishContent(
+                        title=article.title, body=article.body, content_type=article.content_type,
+                    ))
+                    paragraphs = projection["body_html"]
+                except AgentContractRendererUnavailable:
+                    pass  # Unsupported markup remains readable as escaped text.
+                pictures = "".join(
+                    f'<img style="max-width:100%" src="{i:02d}{Path(a.local_path).suffix.lower()}" alt="">'
+                    for i, a in enumerate(article.assets, 1) if a.asset_type == "image"
+                )
+                bundle.writestr("公众号排版稿.html", '<!doctype html><meta charset="utf-8"><article style="font:16px/1.9 sans-serif">'
+                                + "<h1>" + escape(article.title) + "</h1>" + paragraphs + pictures + "</article>")
             if "github_pages" in (article.target_platforms or []):
                 bundle.writestr("article.md", f"# {article.title}\n\n{article.body}\n")
             if "bilibili" in (article.target_platforms or []) and article.content_type == ContentType.VIDEO:
@@ -686,6 +743,10 @@ def _job_out(j: PublishJob) -> JobOut:
         platform=j.platform,
         status=j.status,
         attempts=j.attempts,
+        title=j.article.title if j.article else "",
+        visibility=content_mgr.receipt_visibility(j),
+        backfill=bool(j.article and (j.article.extra or {}).get("backfill")),
+        needs_review=bool((j.raw_response or {}).get("outcome_uncertain")) and content_mgr.receipt_visibility(j) == "unconfirmed",
         platform_post_id=j.platform_post_id,
         platform_url=j.platform_url,
         error=j.error,
@@ -781,7 +842,12 @@ def api_import_published(
 
 @app.post("/accounts", response_model=AccountOut, dependencies=[Depends(require_api_key)])
 def api_create_account(data: AccountIn, s: Session = Depends(get_session)):
-    return account_mgr.create_account(s, data)
+    try:
+        return account_mgr.create_account(s, data)
+    except IntegrityError:
+        raise HTTPException(409, "此平台账号标识已登记") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @app.get("/accounts", response_model=list[AccountOut], dependencies=[Depends(require_api_key)])
@@ -830,10 +896,10 @@ def api_import_accounts(items: list[AccountIn], s: Session = Depends(get_session
 
 
 @app.post("/accounts/health-check", dependencies=[Depends(require_api_key)])
-async def api_check_account_health():
+async def api_check_account_health(topic_id: int | None = None):
     from ..scheduler.health import check_all_accounts
 
-    return await check_all_accounts()
+    return await check_all_accounts(topic_id) if topic_id is not None else await check_all_accounts()
 
 
 @app.post("/accounts/{account_id}/login", dependencies=[Depends(require_api_key)])
@@ -952,10 +1018,20 @@ def api_dispatch_preview(account_id: int, count: int = 1, s: Session = Depends(g
 
 
 @app.get("/jobs", response_model=list[JobOut], dependencies=[Depends(require_api_key)])
-def api_list_jobs(limit: int = 100, s: Session = Depends(get_session)):
+def api_list_jobs(limit: int = 100, s: Session = Depends(get_session), topic_id: int | None = None, account_id: int | None = None, offset: int = 0):
+    query = select(PublishJob).options(
+        selectinload(PublishJob.article), selectinload(PublishJob.observations)
+    )
+    if topic_id is not None:
+        query = query.join(Article).join(Account, Account.id == PublishJob.account_id).where(
+            (Account.topic_id == topic_id) |
+            (Account.topic_id.is_(None) & (Article.topic_id == topic_id))
+        )
+    if account_id is not None:
+        query = query.where(PublishJob.account_id == account_id)
     return [
         _job_out(j)
-        for j in s.execute(select(PublishJob).order_by(PublishJob.id.desc()).limit(limit))
+        for j in s.execute(query.order_by(PublishJob.id.desc()).offset(offset).limit(limit))
         .scalars()
         .all()
     ]

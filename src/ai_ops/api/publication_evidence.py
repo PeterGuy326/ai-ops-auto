@@ -83,6 +83,9 @@ def evidence(job_id: int, db: DB):
             "seconds": task.window_seconds,
             "status": task.status,
             "due_at": task.due_at,
+            "collected_at": snapshot.collected_at if snapshot else None,
+            "source": snapshot.source if snapshot else None,
+            "publisher": job.publisher_kind or None,
             "reason": task.last_error,
             "counts": {k: getattr(snapshot, k) for k in ("views", "likes", "comments", "shares")}
             if snapshot is not None
@@ -94,6 +97,7 @@ def evidence(job_id: int, db: DB):
         "platform": job.platform,
         "post_id": job.platform_post_id,
         "url": job.platform_url,
+        "receipt_stage": report.get("stage"),
         "error": job.error,
         "started_at": job.started_at,
         "finished_at": job.finished_at,

@@ -122,6 +122,7 @@ class ArticleOut(ArticleIn):
 
 
 class AccountIn(BaseModel):
+    platform_identifier: Optional[str] = Field(default=None, max_length=128)
     platform: Platform
     nickname: str
     profile: dict = Field(default_factory=dict)
@@ -442,6 +443,10 @@ class PodcastArtifact(BaseModel):
 
 
 class JobOut(BaseModel):
+    title: str = ""
+    visibility: str = "unconfirmed"
+    needs_review: bool = False
+    backfill: bool = False
     id: int
     article_id: int
     topic_id: Optional[int] = None

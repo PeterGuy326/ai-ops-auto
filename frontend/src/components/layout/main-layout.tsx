@@ -16,6 +16,7 @@ import {
 import { TopicSwitcher } from "@/components/topics/topic-switcher"
 
 const TITLES: Record<string, string> = {
+  "/workspace": "创作工作台",
   "/news": "科技热点",
   "/line": "内容路线",
   "/team": "AI 商业本体论",
@@ -23,7 +24,9 @@ const TITLES: Record<string, string> = {
   "/topics": "专题",
   "/articles": "文章",
   "/accounts": "账号",
-  "/jobs": "任务",
+  "/jobs": "发布记录",
+  "/calendar": "发布日历",
+  "/reviews": "发布审核",
 }
 
 export function MainLayout() {
@@ -77,7 +80,7 @@ export function MainLayout() {
           </div>
         </header>
         <main className="flex-1 p-6">
-          <Outlet />
+          <div key={pathname + search}><Outlet /></div>
         </main>
       </SidebarInset>
     </SidebarProvider>
