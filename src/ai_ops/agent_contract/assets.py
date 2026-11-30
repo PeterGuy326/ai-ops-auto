@@ -977,6 +977,18 @@ def _open_vaulted_asset_fd(
     )
 
 
+def _verify_completed_vault_read(opened: _OpenedVaultedAssetFD, total: int, sha256: str) -> None:
+    after = os.fstat(opened.file_fd)
+    entry = os.stat(opened.vault_path, follow_symlinks=False)
+    if not (
+        _same_open_file(opened.opened_stat, after, total)
+        and _same_inode(entry, after)
+        and total == opened.expected_size
+        and sha256 == opened.sha256
+    ):
+        raise AssetIntegrityError("vaulted asset failed integrity verification")
+
+
 def open_verified_vaulted_asset(
     asset: VaultedAsset,
     *,
@@ -1008,11 +1020,7 @@ def open_verified_vaulted_asset(
             if total > limit:
                 raise AssetTooLargeError("asset exceeds the configured size limit")
             digest.update(chunk)
-        after = os.fstat(handle.fileno())
-        if not _same_open_file(opened.opened_stat, after, total):
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
-        if total != opened.expected_size or digest.hexdigest() != opened.sha256:
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
+        _verify_completed_vault_read(opened, total, digest.hexdigest())
         handle.seek(0)
     except AssetVaultError:
         if handle is not None:
@@ -1097,11 +1105,7 @@ def copy_verified_vaulted_asset(
             digest.update(chunk)
             _write_all(destination_fd, chunk)
 
-        after = os.fstat(opened.file_fd)
-        if not _same_open_file(opened.opened_stat, after, total):
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
-        if total != opened.expected_size or digest.hexdigest() != opened.sha256:
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
+        _verify_completed_vault_read(opened, total, digest.hexdigest())
         return VaultedAsset(
             sha256=opened.sha256,
             size_bytes=total,
