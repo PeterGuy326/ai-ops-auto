@@ -98,12 +98,26 @@ class ArticleIn(BaseModel):
         return as_utc_naive(value)
 
 
+class DraftEdit(BaseModel):
+    title: str = Field(min_length=1, max_length=256)
+    body: str
+    updated_at: datetime
+
+    @field_validator("title")
+    @classmethod
+    def _nonblank_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("标题不能为空")
+        return value.strip()
+
+
 class ArticleOut(ArticleIn):
     id: int
     status: ArticleStatus
     created_at: datetime
     updated_at: datetime
     assets: list[AssetRef] = Field(default_factory=list)
+    publication_links: list[dict[str, str]] = Field(default_factory=list)
 
 
 class AccountIn(BaseModel):

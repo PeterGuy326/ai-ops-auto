@@ -29,6 +29,8 @@ Agent contract v1 已把 Agent 与审批者拆成独立 Bearer principal，并�
 
 ## 现在已有什么
 
+- 订阅指定科技新闻源，在 Orca 会话逐条同意后，用本机 Pi 生成公众号、知乎、小红书和讲解视频草稿。见[科技新闻订阅与出稿 SOP](docs/tech-news-sop.md)。
+
 - Topic → Article / Asset → Review → PublishJob → Metrics 的领域模型，以及固定
   1h/24h/7d 窗口的持久化指标任务账本。
 - 内容入库、审核状态流、按账号分发、历史回填和服务端运营界面。

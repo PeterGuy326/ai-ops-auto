@@ -17,30 +17,26 @@ import {
 } from "@/components/ui/select"
 import { categoryLabel } from "@/lib/topic-utils"
 
-const PLATFORMS = [
-  { value: "zhihu", label: "知乎" },
-  { value: "juejin", label: "掘金" },
-  { value: "wechat_mp", label: "微信公众号" },
-  { value: "xiaohongshu", label: "小红书" },
-  { value: "douyin", label: "抖音" },
-  { value: "weibo", label: "微博" },
-  { value: "toutiao", label: "今日头条" },
-]
+import { platformNames } from "@/lib/article-labels"
+
+const PLATFORMS = Object.entries(platformNames).map(([value, label]) => ({value, label}))
 
 export function CreateAccountForm({
   defaultTopicId,
+  loginPlatform,
   onCreated,
   onCancel,
 }: {
   defaultTopicId?: number | null
-  onCreated?: () => void
+  loginPlatform?: string
+  onCreated?: (id: number) => void
   onCancel?: () => void
 }) {
   const qc = useQueryClient()
   const topicsQ = useQuery({ queryKey: ["topics"], queryFn: () => api.topics() })
 
-  const [platform, setPlatform] = useState<string>("")
-  const [nickname, setNickname] = useState("")
+  const [platform, setPlatform] = useState<string>(loginPlatform ?? "")
+  const [nickname, setNickname] = useState(loginPlatform ? platformNames[loginPlatform] : "")
   const [topicId, setTopicId] = useState<string>(
     defaultTopicId ? String(defaultTopicId) : "",
   )
@@ -49,10 +45,11 @@ export function CreateAccountForm({
 
   const mut = useMutation({
     mutationFn: (data: AccountCreate) => api.createAccount(data),
-    onSuccess: () => {
+    onSuccess: (account) => {
       qc.invalidateQueries({ queryKey: ["accounts"] })
       qc.invalidateQueries({ queryKey: ["topics"] })
-      onCreated?.()
+      qc.invalidateQueries({ queryKey: ["news-desk"] })
+      onCreated?.(account.id)
     },
     onError: (e: Error) => setError(e.message),
   })
@@ -77,7 +74,7 @@ export function CreateAccountForm({
     <form onSubmit={submit} className="space-y-4">
       <div className="space-y-2">
         <Label htmlFor="account-platform">平台 *</Label>
-        <Select value={platform} onValueChange={setPlatform}>
+        <Select value={platform} onValueChange={setPlatform} disabled={!!loginPlatform}>
           <SelectTrigger id="account-platform" className="w-full">
             <SelectValue placeholder="选择发布平台" />
           </SelectTrigger>
@@ -156,7 +153,7 @@ export function CreateAccountForm({
           </Button>
         )}
         <Button type="submit" disabled={mut.isPending}>
-          {mut.isPending ? "创建中..." : "创建账号"}
+          {mut.isPending ? "登记中…" : loginPlatform ? "登记并打开登录窗口" : "创建账号"}
         </Button>
       </div>
     </form>

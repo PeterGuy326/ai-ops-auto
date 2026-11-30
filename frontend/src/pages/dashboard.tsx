@@ -1,4 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { ArticleCover } from "@/components/article-cover";
+import { hasCover } from "@/lib/article-labels";
+import { groupEditions } from "@/lib/article-groups";
 import {
   BookOpen,
   FileText,
@@ -140,6 +144,9 @@ export default function Dashboard() {
 
   const trendData = buildTrend(jobsQ.data ?? []);
   const platformData = buildPlatformPie(jobsQ.data ?? []);
+  // 「最近草稿」只放正在写的本地稿；从平台收录的历史作品（platform_archive）不是草稿，不进这里。
+  const recent = groupEditions((articlesQ.data ?? []).filter(a => a.status === "draft" && !a.extra?.platform_archive))
+    .slice(0, 3).map(group => group[0]);
 
   return (
     <div className="space-y-6">
@@ -159,6 +166,17 @@ export default function Dashboard() {
         <StatCard title="失败" value={counts.failed} icon={AlertTriangle} />
       </div>
 
+      {recent.length > 0 && <section aria-label="最近草稿" className="space-y-3">
+        <div className="flex items-baseline justify-between gap-3"><h2 className="text-lg font-semibold">最近草稿</h2>
+          <Link className="text-sm underline underline-offset-4" to="/articles">查看文章库</Link>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-3">{recent.map(article =>
+          <Link key={article.id} to={`/articles/${article.id}`} className="overflow-hidden rounded-xl border bg-card hover:underline">
+            {hasCover(article) && <ArticleCover id={article.id} title={article.title} priority className="aspect-video"/>}
+            <span className="block p-3 text-sm font-medium">{article.title}</span>
+          </Link>
+        )}</div>
+      </section>}
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>

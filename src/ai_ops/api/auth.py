@@ -169,6 +169,28 @@ def _request_server_is_loopback(request: Request) -> bool:
     return isinstance(server, (tuple, list)) and bool(server) and _is_loopback_host(str(server[0]))
 
 
+def require_local_admin_browser(request: Request) -> None:
+    """Issue desktop sessions only to the local browser on the listener's own origin."""
+    denied = HTTPException(status_code=403, detail="此入口需要在本机工作台打开")
+    if not getattr(request.state, "desktop_login", False) or not settings.api_key:
+        raise denied
+    server = request.scope.get("server")
+    if not (server and server[0] in {"127.0.0.1", "::1"} and request.client
+            and _is_loopback_host(request.client.host)):
+        raise denied
+    if any(h == "forwarded" or h.startswith("x-forwarded-") or h == "x-real-ip"
+           for h in request.headers):
+        raise denied
+    scheme = request.scope["scheme"]
+    suffix = "" if (scheme, server[1]) in {("http", 80), ("https", 443)} else f":{server[1]}"
+    literal = "[::1]" if server[0] == "::1" else server[0]
+    host = request.headers.get("host")
+    if (host not in {f"{literal}{suffix}", f"localhost{suffix}"}
+            or request.headers.get("origin") != f"{scheme}://{host}"
+            or request.headers.get("sec-fetch-site") != "same-origin"):
+        raise denied
+
+
 def api_key_dev_mode(request: Request | None = None) -> bool:
     """Whether the legacy plane is intentionally unauthenticated for local dev.
 
@@ -226,6 +248,15 @@ def require_api_key(
     if api_key_dev_mode(request):
         _warn_dev_mode_once()
         return provided or ""
+
+    if getattr(request.state, "admin_browser", False) and not provided:
+        session = validate_ui_session_cookie(request.cookies.get("ai_ops_admin_session"))
+        if session is None:
+            raise HTTPException(401, "管理会话已过期，请重新登录", headers={"X-Admin-Session": "expired"})
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            request.state.ui_session = session
+            verify_ui_csrf(request, request.headers.get("X-CSRF-Token"))
+        return ""
 
     # 生产模式：必须带 header
     if not provided:
@@ -346,17 +377,16 @@ def verify_ui_csrf(request: Request, provided: str | None) -> None:
     if not isinstance(session, UISession):
         raise HTTPException(status_code=401, detail="UI login required")
     expected = ui_csrf_token(session)
-    if not provided:
-        raise HTTPException(status_code=403, detail="invalid CSRF token")
     try:
         valid = hmac.compare_digest(
-            provided.encode("utf-8"),
+            (provided or "").encode("utf-8"),
             expected.encode("utf-8"),
         )
     except (TypeError, UnicodeError):
         valid = False
     if not valid:
-        raise HTTPException(status_code=403, detail="invalid CSRF token")
+        headers = {"X-Admin-Session": "csrf"} if getattr(request.state, "admin_browser", False) else None
+        raise HTTPException(status_code=403, detail="invalid CSRF token", headers=headers)
 
 
 def set_ui_session_cookie(response, token: str) -> None:

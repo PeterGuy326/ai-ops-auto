@@ -103,3 +103,118 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* 稿件正文：Markdown 渲染后的阅读排版（未装 typography 插件，手写最小规则） */
+@layer components {
+  .prose-article {
+    font-size: 15px;
+    line-height: 1.9;
+    overflow-wrap: anywhere;
+  }
+  .prose-article > :first-child {
+    margin-top: 0;
+  }
+  .prose-article > :last-child {
+    margin-bottom: 0;
+  }
+  .prose-article p {
+    margin: 0 0 1.1em;
+  }
+  .prose-article h2,
+  .prose-article h3,
+  .prose-article h4 {
+    margin: 1.8em 0 0.7em;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+  }
+  .prose-article h2 {
+    font-size: 1.25em;
+  }
+  .prose-article h3 {
+    font-size: 1.1em;
+  }
+  .prose-article h1 {
+    font-size: 1.4em;
+  }
+  .prose-article ul,
+  .prose-article ol {
+    margin: 0 0 1.1em;
+    padding-left: 1.5em;
+  }
+  .prose-article ul {
+    list-style: disc;
+  }
+  .prose-article ol {
+    list-style: decimal;
+  }
+  .prose-article li {
+    margin: 0.35em 0;
+  }
+  .prose-article li::marker {
+    color: var(--muted-foreground);
+  }
+  .prose-article blockquote {
+    margin: 1.2em 0;
+    border-left: 3px solid var(--border);
+    padding: 0.2em 0 0.2em 1em;
+    color: var(--muted-foreground);
+  }
+  .prose-article a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .prose-article a:hover {
+    color: var(--muted-foreground);
+  }
+  .prose-article strong {
+    font-weight: 600;
+  }
+  .prose-article hr {
+    margin: 2em 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+  .prose-article code {
+    padding: 0.15em 0.4em;
+    border-radius: 4px;
+    background: var(--muted);
+    font-size: 0.875em;
+  }
+  .prose-article pre {
+    margin: 1.2em 0;
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    background: var(--muted);
+    padding: 1em 1.25em;
+    font-size: 0.875em;
+    line-height: 1.7;
+  }
+  .prose-article pre code {
+    padding: 0;
+    background: none;
+  }
+  .prose-article table {
+    width: 100%;
+    margin: 1.2em 0;
+    border-collapse: collapse;
+    font-size: 0.925em;
+  }
+  .prose-article th,
+  .prose-article td {
+    border: 1px solid var(--border);
+    padding: 0.5em 0.75em;
+    text-align: left;
+  }
+  .prose-article th {
+    background: var(--muted);
+    font-weight: 600;
+  }
+  /* 源图直接贴，不加边框、圆角或容器——和发到平台上的样子一致。 */
+  .prose-article img {
+    display: block;
+    max-width: 100%;
+    max-height: 560px;
+    margin: 1.4em auto;
+  }
+}

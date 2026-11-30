@@ -1,11 +1,13 @@
 import { Link, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
+  Radio,
   BookOpen,
   FileText,
   Users,
   ListChecks,
   Rocket,
+  Compass,
 } from "lucide-react";
 import {
   Sidebar,
@@ -22,6 +24,9 @@ import {
 const NAV = [
   { title: "总览", url: "/dashboard", icon: LayoutDashboard },
   // 专题作为一等公民：置顶在"账号"/"文章"之前
+  { title: "科技热点", url: "/news", icon: Radio },
+  { title: "内容路线", url: "/line", icon: Compass },
+  { title: "AI 商业本体论", url: "/team", icon: BookOpen },
   { title: "专题", url: "/topics", icon: BookOpen },
   { title: "账号", url: "/accounts", icon: Users },
   { title: "文章", url: "/articles", icon: FileText },

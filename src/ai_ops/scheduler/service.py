@@ -22,6 +22,7 @@ def _register_periodic_jobs() -> None:
     registrations = (
         ("account health", "ai_ops.scheduler.health", "schedule_daily_health_check"),
         ("reports", "ai_ops.reports.cron", "schedule_report_crons"),
+        ("technology news", "ai_ops.news.workflow", "schedule_news"),
     )
     for label, module_name, function_name in registrations:
         try:

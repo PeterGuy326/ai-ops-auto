@@ -35,7 +35,13 @@ data/cookies/
 data/clips/
 data/cli_profiles/
 data/secrets/
+# Browser profiles hold live platform login sessions (WeChat MP etc.) — never commit.
 data/browser_profiles/
+# Local lock files.
+data/locks/
+# Any env variant: backups, samples with real values, per-machine overrides.
+.env.*
+!.env.example
 !data/assets/.gitkeep
 !data/outputs/.gitkeep
 

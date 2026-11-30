@@ -12,18 +12,47 @@
 // 失败必须显式抛给 React Query / 表单。控制台绝不能用 mock 数据伪造一次成功写入，
 // 否则运营人员会误以为任务已经落库或发布。
 
-const BASE = import.meta.env.VITE_API_BASE ?? "/api"
+const BASE = import.meta.env.VITE_API_BASE ?? "/admin/api"
+let csrf = ""
+let pendingSession: Promise<boolean> | undefined
+
+async function openSession(key?: string): Promise<boolean> {
+  let response = await fetch("/admin/session", key === undefined ? {} : {
+    method: "POST", headers: { "X-API-Key": key },
+  })
+  if (response.status === 401 && key === undefined &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname)) {
+    response = await fetch("/admin/session/local", { method: "POST", mode: "same-origin" })
+    if ([403, 404, 405].includes(response.status)) return false
+  }
+  if (response.status === 401) return false
+  if (!response.ok) throw new Error(`无法连接管理服务（${response.status}）`)
+  csrf = (await response.json()).csrf
+  return true
+}
+
+export function adminSession(key?: string): Promise<boolean> {
+  if (key !== undefined) return openSession(key)
+  return pendingSession ??= openSession().finally(() => { pendingSession = undefined })
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`API ${path} ${res.status}: ${text}`);
+  const headers = new Headers(init?.headers)
+  if (init?.body) headers.set("Content-Type", "application/json")
+  const send = () => {
+    if (csrf && init?.method && init.method !== "GET") headers.set("X-CSRF-Token", csrf)
+    return fetch(`${BASE}${path}`, { ...init, headers })
   }
-  return res.json() as Promise<T>;
+  let res = await send()
+  // Only retry when the admin authentication dependency rejected the call before execution.
+  if ((res.status === 401 || res.status === 403) && res.headers.has("X-Admin-Session") &&
+      await adminSession()) res = await send()
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event("admin-login-required"))
+    const error = await res.json().catch(() => ({}))
+    throw new Error(typeof error.detail === "string" ? error.detail : `请求失败（${res.status}）`)
+  }
+  return res.json() as Promise<T>
 }
 
 export type TopicCategory = "tech" | "exam" | "sports" | "lifestyle"
@@ -64,7 +93,38 @@ export type Article = {
   target_platforms: string[];
   scheduled_at: string | null;
   created_at: string;
+  extra: {
+    _tech_news?: { package?: string; edition?: string; source_url?: string; github_target?: string };
+    platform_archive?: { account: string; kind: string; url?: string; creator_url?: string; wx_id?: string; private?: boolean; summary?: string; date?: string };
+    // 流水线稿的内容路线审核结果；stale 由前端按 line_hash 判断显示
+    editorial_review?: { conforms: boolean; column: string; hands_on: string; reason: string; fix: string | null; line_hash: string; reviewed_at: string };
+  };
+  publication_links?: { platform: string; url: string }[];
+  assets: { id: number; asset_type: string; local_path: string; meta?: { role?: string } }[];
 };
+
+export type ArticleDetail = Article & {
+  body: string;
+  updated_at: string;
+}
+
+export function coverUrl(id: number) {
+  return `${BASE}/articles/${id}/cover`
+}
+
+export function presenterVideoUrl(id: number) {
+  return `${BASE}/articles/${id}/presenter/video`
+}
+
+export type PresenterStatus = { available: boolean; ready: boolean }
+
+export function draftDownload(id: number) {
+  return `${BASE}/articles/${id}/download`
+}
+
+export function assetUrl(articleId: number, assetId: number) {
+  return `${BASE}/articles/${articleId}/assets/${assetId}`
+}
 
 export type Account = {
   id: number;
@@ -73,6 +133,7 @@ export type Account = {
   health: string;
   daily_quota: number;
   last_publish_at: string | null;
+  last_health_check_at?: string | null;
   created_at: string;
   topic_id?: number | null;
 };
@@ -145,12 +206,15 @@ async function createAccount(data: AccountCreate): Promise<Account> {
 // ---------- Articles ----------
 
 async function listArticles(topicId?: number | null): Promise<Article[]> {
-  const qs = topicId ? `?topic_id=${topicId}` : ""
-  const arr = await request<Article[]>(`/articles${qs}`)
-  if (topicId != null) {
-    return arr.filter((a) => a.topic_id === topicId)
+  const qs = new URLSearchParams({ limit: "100" })
+  if (topicId != null) qs.set("topic_id", String(topicId))
+  const articles: Article[] = []
+  for (;;) {
+    const page = await request<Article[]>(`/articles?${qs}`)
+    articles.push(...page)
+    if (page.length < 100) return articles
+    qs.set("before_id", String(page[page.length - 1].id))
   }
-  return arr
 }
 
 // ---------- Jobs ----------
@@ -163,7 +227,60 @@ async function listJobs(topicId?: number | null): Promise<Job[]> {
   return arr
 }
 
+export type NewsDesk = {
+  start: string; end: string; timezone: string; style: string; style_modes: Record<string, string>; style_pending: string | null; bound_chat: string | null; notification_bot?: string | null;
+  story_count: number; accounts: Record<string, number>;
+  feeds: { name: string; enabled: boolean; count: number; last_check: string | null; last_error: string | null }[];
+  stories: { id: string; source: string; title: string; url: string; published: string }[];
+  pending: { code: string; title: string; status: string; url: string; error: string | null; topic_id?: number | null; approval_location?: string }[];
+  packages: { title: string; finished: string; started: string; published: string; decided_at: string | null;
+    notice_status?: string | null; code?: string | null; within_2h: boolean; processing_seconds: number; drafts: Record<string, number> }[];
+  performance: { groups: { platform: string; account_id: number; edition: string; style: string; published: number;
+    observed: number; views: number | null; likes: number | null; shares: number | null; comments: number | null }[] };
+}
+
+export type NewsTeam = {
+  team: { name: string; topic_id: number; synced_at: string; members: { name: string; role: string; paused: boolean }[] } | null;
+  items: { code: string; title: string; source: string; url: string; created: string; status: string;
+    card_number?: number | null; github_target?: string | null; brief: string | null; research: Record<string, string>; drafts: Record<string, number> }[];
+};
+
+export type GitHubAccount = {
+  topic_id: number; login: string; profile_url: string; followers: number; public_repos: number;
+  profile_readme: boolean | null; pages_url: string | null; synced_at: string;
+  repo: { name: string; html_url: string; stargazers_count: number; forks_count: number };
+  views: { count: number; uniques: number } | null; clones: { count: number; uniques: number } | null;
+  daily?: { date: string; views: number | null; clones: number | null }[];
+  open_work: { number: number; title: string; url: string; kind: string }[] | null;
+  errors: Record<string, string>;
+};
+
+export type EditorialVerdict = {
+  conforms: boolean; column: "实测" | "商业拆解" | "快讯" | "不符合路线";
+  hands_on: string; reason: string; fix: string | null;
+  line_hash: string; reviewed_at: string; article_ids: number[];
+}
+
+export type EditorialLine = {
+  line: string; line_hash: string; line_file: string;
+  packages: { package: string; article_ids: number[]; title: string; created_at: string;
+    verdict: EditorialVerdict | null; stale: boolean }[];
+}
+
 export const api = {
+  presenterStatus: (id: number) => request<PresenterStatus>(`/articles/${id}/presenter/status`),
+  renderPresenter: (id: number) => request<PresenterStatus>(`/articles/${id}/presenter`, { method: "POST" }),
+  newsLoginOptions: () => request<Record<string, { method: "browser" | "official" | "configured"; metrics: boolean }>>("/news/login-options"),
+  newsDesk: () => request<NewsDesk>("/news/desk"),
+  newsTeam: () => request<NewsTeam>("/news/team"),
+  editorialLine: () => request<EditorialLine>("/news/editorial-line"),
+  saveEditorialLine: (line: string) => request<EditorialLine & { saved_line_hash: string }>("/news/editorial-line", { method: "POST", body: JSON.stringify({ line }) }),
+  reviewEditorialLine: () => request<{ line_hash: string; reviewed: (EditorialVerdict & { package: string })[]; skipped: unknown[]; failed: { package: string; error: string }[] }>("/news/editorial-line/review", { method: "POST" }),
+  githubAccount: () => request<GitHubAccount | null>("/news/github"),
+  syncGithub: () => request<GitHubAccount>("/news/github/sync", { method: "POST" }),
+  syncTeam: () => request<NewsTeam>("/news/team/sync", { method: "POST" }),
+  scanNews: () => request<{ errors: Record<string, string> }>("/news/scan", { method: "POST" }),
+  analyzeNews: () => request<{ analysis: string }>("/news/analysis", { method: "POST" }),
   health: () => request<{ ok: boolean }>("/health"),
   topics: listTopics,
   getTopic,
@@ -172,7 +289,17 @@ export const api = {
   heatRank: (limit = 10) => request<Topic[]>(`/topics/heat-rank?limit=${limit}`),
   accounts: (topicId?: number | null) => listAccounts(topicId),
   createAccount,
+  loginAccount: async (id: number) => {
+    const result = await request<{ok: boolean; error: string | null}>(`/accounts/${id}/login`, {method: "POST"})
+    if (!result.ok) throw new Error(result.error ?? "登录未成功")
+    return id
+  },
+  checkAccounts: () => request<{count: number}>("/accounts/health-check", {method: "POST"}),
   articles: (topicId?: number | null) => listArticles(topicId),
+  openPlatformDraft: (id: number) => request<{ opened: boolean }>(`/articles/${id}/platform-draft`, { method: "POST" }),
+  article: (id: number) => request<ArticleDetail>(`/articles/${id}`),
+  saveDraft: (id: number, edit: Pick<ArticleDetail, "title" | "body" | "updated_at">) =>
+    request<ArticleDetail>(`/articles/${id}`, { method: "PATCH", body: JSON.stringify(edit) }),
   jobs: (topicId?: number | null) => listJobs(topicId),
   runJob: (id: number) => request(`/jobs/${id}/run`, { method: "POST" }),
   collectMetrics: (id: number) => request(`/jobs/${id}/collect`, { method: "POST" }),

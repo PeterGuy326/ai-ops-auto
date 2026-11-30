@@ -3,7 +3,8 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  base: command === "build" ? "/admin/" : "/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -12,6 +13,8 @@ export default defineConfig({
   },
   server: {
     proxy: {
+      "/admin/api": "http://127.0.0.1:8000",
+      "/admin/session": "http://127.0.0.1:8000",
       "/api": {
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
@@ -23,4 +26,4 @@ export default defineConfig({
   build: {
     outDir: "dist",
   },
-});
+}));

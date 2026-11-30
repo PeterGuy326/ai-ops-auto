@@ -1,4 +1,4 @@
-import { Outlet, useLocation, useMatch } from "react-router-dom"
+import { Link, Outlet, useLocation, useMatch } from "react-router-dom"
 import { AppSidebar } from "./app-sidebar"
 import {
   SidebarInset,
@@ -11,10 +11,14 @@ import {
   BreadcrumbItem,
   BreadcrumbLink,
   BreadcrumbList,
+  BreadcrumbPage,
 } from "@/components/ui/breadcrumb"
 import { TopicSwitcher } from "@/components/topics/topic-switcher"
 
 const TITLES: Record<string, string> = {
+  "/news": "科技热点",
+  "/line": "内容路线",
+  "/team": "AI 商业本体论",
   "/dashboard": "总览",
   "/topics": "专题",
   "/articles": "文章",
@@ -23,9 +27,12 @@ const TITLES: Record<string, string> = {
 }
 
 export function MainLayout() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
+  const articleDetail = useMatch("/articles/:id")
   const topicDetail = useMatch("/topics/:id")
-  const title = topicDetail ? "专题详情" : TITLES[pathname] ?? "ai-ops-auto"
+  const section = "/" + (pathname.split("/")[1] ?? "")
+  // 详情页面包屑回到来源列表，并带上 ?topic= 等筛选条件
+  const back = `/articles${search}`
 
   return (
     <SidebarProvider>
@@ -36,10 +43,33 @@ export function MainLayout() {
           <Separator orientation="vertical" className="mr-2 h-4" />
           <Breadcrumb>
             <BreadcrumbList>
-              <BreadcrumbItem>
-                <BreadcrumbLink href="/">ai-ops-auto</BreadcrumbLink>
-              </BreadcrumbItem>
-              <BreadcrumbItem>{title}</BreadcrumbItem>
+              {articleDetail ? (
+                <>
+                  <BreadcrumbItem>
+                    <BreadcrumbLink asChild>
+                      <Link to={back}>文章库</Link>
+                    </BreadcrumbLink>
+                  </BreadcrumbItem>
+                  <BreadcrumbItem>
+                    <BreadcrumbPage>稿件详情</BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>
+              ) : topicDetail ? (
+                <>
+                  <BreadcrumbItem>
+                    <BreadcrumbLink asChild>
+                      <Link to="/topics">专题</Link>
+                    </BreadcrumbLink>
+                  </BreadcrumbItem>
+                  <BreadcrumbItem>
+                    <BreadcrumbPage>专题详情</BreadcrumbPage>
+                  </BreadcrumbItem>
+                </>
+              ) : (
+                <BreadcrumbItem>
+                  <BreadcrumbPage>{TITLES[section] ?? "ai-ops-auto"}</BreadcrumbPage>
+                </BreadcrumbItem>
+              )}
             </BreadcrumbList>
           </Breadcrumb>
           <div className="ml-auto">

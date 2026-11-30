@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import re
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
@@ -22,10 +23,13 @@ from ..observability import init_observability
 from .auth import (
     UIAuthMiddleware,
     UI_SESSION_COOKIE,
+    UI_SESSION_MAX_AGE_SECONDS,
+    ui_csrf_token,
     api_key_dev_mode,
     api_keys_match,
     clear_ui_session_cookie,
     create_ui_session_cookie,
+    require_local_admin_browser,
     require_api_key,
     set_ui_session_cookie,
     validate_ui_session_cookie,
@@ -34,13 +38,14 @@ from .auth import (
 from ..content import manager as content_mgr
 from ..core.db import SessionLocal
 from ..core.enums import ArticleStatus, ContentType, JobStatus, Platform
-from ..core.models import Account, Article, PublishJob, Topic
+from ..core.models import Account, Article, Asset, PublishJob, Topic
 from ..core.schemas import (
     AccountIn,
     AccountOut,
     AccountUpdate,
     ArticleIn,
     ArticleOut,
+    DraftEdit,
     JobOut,
     TopicIn,
     TopicOut,
@@ -130,10 +135,33 @@ async def lifespan(app: FastAPI):
     # Web 进程只负责控制面。APScheduler、持久任务恢复和周期任务由
     # 唯一的 `ai-ops worker` 进程持有，避免 Gunicorn/Uvicorn 多 worker 重复注册。
     yield
+    from ..content.wechat_archive import close_windows
+    await close_windows()
 
 
 app = FastAPI(title="ai-ops-auto", version="0.1.0", lifespan=lifespan)
 app.include_router(agent_v1_router)
+
+
+async def desktop_app(scope, receive, send):
+    """Only the explicitly loopback-bound desktop launcher uses this entry point."""
+    if scope["type"] == "http":
+        if scope["path"] == "/admin/session/local":
+            scope.setdefault("state", {})["desktop_login"] = True
+        elif scope["method"] in {"GET", "HEAD"} and scope["path"] in {"/admin", "/admin/", "/admin/index.html"}:
+            # Orca can open a second local port which forwards to this listener.
+            # Move the document to its real origin before the browser starts login.
+            request = Request(scope)
+            listener, port = scope["server"]
+            alias = re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})",
+                                 request.headers.get("host", ""), re.IGNORECASE)
+            if alias and int(alias[1]) != port and listener in {"127.0.0.1", "::1"}:
+                host = "[::1]" if listener == "::1" else listener
+                url = request.url.replace(netloc=f"{host}:{port}", path="/admin/")
+                response = RedirectResponse(str(url), status_code=307, headers={"Cache-Control": "no-store"})
+                await response(scope, receive, send)
+                return
+    await app(scope, receive, send)
 
 
 class StripApiPrefixMiddleware(BaseHTTPMiddleware):
@@ -145,7 +173,14 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         path = request.scope.get("path", "")
-        if path.startswith("/api/"):
+        if path.startswith("/admin/api/"):
+            resource = path.removeprefix("/admin/api/")
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news"}:
+                return JSONResponse({"detail": "未知管理接口"}, status_code=404)
+            request.state.admin_browser = True
+            request.scope["path"] = "/" + resource
+            request.scope["raw_path"] = request.scope["path"].encode("utf-8")
+        elif path.startswith("/api/"):
             request.scope["path"] = path[4:]
             request.scope["raw_path"] = request.scope["path"].encode("utf-8")
         return await call_next(request)
@@ -155,6 +190,33 @@ app.add_middleware(StripApiPrefixMiddleware)
 app.add_middleware(UIAuthMiddleware)
 
 _templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
+@app.get("/admin/session")
+def admin_session(request: Request):
+    if api_key_dev_mode(request):
+        return JSONResponse({"csrf": ""}, headers={"Cache-Control": "no-store"})
+    session = validate_ui_session_cookie(request.cookies.get("ai_ops_admin_session"))
+    if not session:
+        raise HTTPException(401, "请输入管理密钥")
+    return JSONResponse({"csrf": ui_csrf_token(session)}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/admin/session", dependencies=[Depends(require_api_key)])
+@app.post("/admin/session/local", dependencies=[Depends(require_local_admin_browser)])
+def admin_login(request: Request):
+    if api_key_dev_mode(request):
+        return admin_session(request)
+    token = create_ui_session_cookie()
+    response = JSONResponse(
+        {"csrf": ui_csrf_token(validate_ui_session_cookie(token))},
+        headers={"Cache-Control": "no-store"},
+    )
+    response.set_cookie(
+        "ai_ops_admin_session", token, path="/admin", secure=True, httponly=True,
+        samesite="strict", max_age=UI_SESSION_MAX_AGE_SECONDS,
+    )
+    return response
+
 
 # Mount React build 产物（如果有）
 _FRONTEND_DIST = Path(__file__).parent.parent.parent.parent / "frontend" / "dist"
@@ -203,18 +265,353 @@ def api_update_topic(topic_id: int, data: TopicUpdate, s: Session = Depends(get_
 # ---------------- Articles ----------------
 
 
+@app.get("/news/login-options", dependencies=[Depends(require_api_key)])
+def news_login_options():
+    from ..news.connections import login_options
+
+    return login_options()
+
+
+@app.get("/news/desk", dependencies=[Depends(require_api_key)])
+def news_desk():
+    from ..news.desk import snapshot
+    return snapshot()
+
+
+@app.get("/news/team", dependencies=[Depends(require_api_key)])
+def news_team():
+    from ..news.team import view
+
+    return view()
+
+
+@app.get("/news/github", dependencies=[Depends(require_api_key)])
+def news_github():
+    from ..news.github_ops import snapshot
+
+    return snapshot()
+
+
+@app.post("/news/github/sync", dependencies=[Depends(require_api_key)])
+def sync_news_github():
+    import sqlite3
+    from ..news.github_ops import GitHubError, sync
+
+    try:
+        return sync()
+    except GitHubError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc):
+            raise HTTPException(409, "GitHub 数据正在同步") from exc
+        raise
+
+
+@app.post("/news/team/sync", dependencies=[Depends(require_api_key)])
+def sync_news_team():
+    import sqlite3
+    from ..news.orca import OrcaUnavailable
+    from ..news.team import sync
+
+    try:
+        return sync()
+    except OrcaUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc):
+            raise HTTPException(409, "选题正在处理，请稍后同步") from exc
+        raise
+
+
+@app.get("/news/editorial-line", dependencies=[Depends(require_api_key)])
+def news_editorial_line():
+    """The content line and every pipeline package's verdict against it."""
+    from ..news.editorial_line import summary
+
+    return summary()
+
+
+@app.post("/news/editorial-line", dependencies=[Depends(require_api_key)])
+def news_editorial_line_save(body: dict):
+    """Replace the content line. Verdicts made against the old line go stale automatically."""
+    from ..news.editorial_line import LINE_FILE, line_hash, summary
+
+    text = body.get("line")
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(422, "路线内容不能为空")
+    if len(text) > 20000:
+        raise HTTPException(422, "路线内容过长")
+    LINE_FILE.write_text(text, encoding="utf-8")
+    return {**summary(), "saved_line_hash": line_hash()}
+
+
+@app.post("/news/editorial-line/review", dependencies=[Depends(require_api_key)])
+async def news_editorial_line_review():
+    """Judge every pipeline package against the line. One click, one pass."""
+    from ..news.editorial_line import review_all
+
+    try:
+        return await review_all(only_stale=False)
+    except (OSError, RuntimeError, TimeoutError) as exc:
+        raise HTTPException(503, "路线审查未完成，请检查本机模型连接后重试") from exc
+
+
+@app.post("/news/scan", dependencies=[Depends(require_api_key)])
+async def news_scan():
+    from ..news.workflow import scan
+    _, errors = await scan(168)
+    return {"errors": errors}
+
+
+@app.post("/news/analysis", dependencies=[Depends(require_api_key)])
+async def news_analysis():
+    from datetime import UTC, datetime
+    from ..news.desk import period_start
+    from ..news.editorial import analyze
+
+    try:
+        return await analyze(7, since=period_start(7, datetime.now(UTC)))
+    except (OSError, RuntimeError, TimeoutError) as exc:
+        raise HTTPException(503, "Pi 复盘未完成，请检查本机模型连接后重试") from exc
+
+
 @app.get("/articles", response_model=list[ArticleOut], dependencies=[Depends(require_api_key)])
 def api_list_articles(
     limit: int = 100,
     topic_id: Optional[int] = None,
+    before_id: Optional[int] = None,
     s: Session = Depends(get_session),
 ):
-    return content_mgr.list_articles(s, limit=limit, topic_id=topic_id)
+    return content_mgr.list_articles(s, limit=limit, topic_id=topic_id, before_id=before_id)
 
 
 @app.post("/articles", response_model=ArticleOut, dependencies=[Depends(require_api_key)])
 def api_create_article(data: ArticleIn, s: Session = Depends(get_session)):
     return content_mgr.create_article(s, data)
+
+
+@app.get("/articles/{article_id}", response_model=ArticleOut, dependencies=[Depends(require_api_key)])
+def api_get_article(article_id: int, s: Session = Depends(get_session)):
+    try:
+        return content_mgr.get_article(s, article_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.patch("/articles/{article_id}", response_model=ArticleOut, dependencies=[Depends(require_api_key)])
+def api_edit_draft(article_id: int, data: DraftEdit, s: Session = Depends(get_session)):
+    try:
+        return content_mgr.edit_draft(s, article_id, data)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/articles/{article_id}/platform-draft", dependencies=[Depends(require_api_key)])
+async def open_archived_wechat_draft(article_id: int, s: Session = Depends(get_session)):
+    from ..content.wechat_archive import open_draft
+
+    art = s.get(Article, article_id)
+    ref = (art.extra or {}).get("platform_archive", {}) if art else {}
+    if not art or "wechat_mp" not in art.target_platforms or ref.get("kind") != "draft" or not ref.get("wx_id"):
+        raise HTTPException(404, "找不到对应的公众号草稿")
+    account = s.get(Account, ref.get("account_id"))
+    if not account or account.platform != "wechat_mp":
+        raise HTTPException(409, "请先连接对应的公众号")
+    profile = account_mgr.get_credential(s, account.id).get("profile_dir")
+    if not profile:
+        raise HTTPException(409, "请先连接对应的公众号")
+    try:
+        await open_draft(profile, ref["account"], ref["wx_id"], ref["index"], ref["original_title"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"opened": True}
+
+
+def _local_media(asset: Asset) -> tuple[Path, str]:
+    from ..config import settings
+
+    path = Path(asset.local_path).resolve()
+    roots = (settings.data_dir / "outputs", settings.data_dir / "assets")
+    media_types = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+        ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4",
+        ".webm": "video/webm", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+    }
+    mime = media_types.get(path.suffix.lower())
+    if (not mime or mime.split("/")[0] != asset.asset_type
+        or not any(path.is_relative_to(root.resolve()) for root in roots)
+        or not path.is_file()):
+        raise HTTPException(404, "该素材没有可用的本地预览")
+    return path, mime
+
+
+@app.get("/articles/{article_id}/assets/{asset_id}", dependencies=[Depends(require_api_key)])
+def api_article_asset(article_id: int, asset_id: int, s: Session = Depends(get_session)):
+    asset = s.get(Asset, asset_id)
+    if asset is None or asset.article_id != article_id:
+        raise HTTPException(404, "稿件素材不存在")
+    path, mime = _local_media(asset)
+    return FileResponse(path, media_type=mime, headers={
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
+
+
+def _news_package_dir(article: Article) -> Path | None:
+    from ..config import settings
+
+    news = (article.extra or {}).get("_tech_news")
+    package = news.get("package") if isinstance(news, dict) else None
+    if not isinstance(package, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{20}-[0-9a-f]{10}", package):
+        return None
+    root = (settings.data_dir / "outputs" / "tech-news").resolve()
+    directory = root / package
+    return directory if directory.resolve() == directory and directory.is_dir() else None
+
+
+def _package_cover(article: Article) -> Path | None:
+    directory = _news_package_dir(article)
+    if directory is None:
+        return None
+    for name in ("editorial-cover.jpg", "cover.jpg"):
+        path = (directory / name).resolve()
+        if path.parent == directory and path.is_file():
+            return path
+    return None
+
+
+def _presenter_directory(article: Article | None) -> Path | None:
+    from ..news.workflow import load
+
+    if article is None or article.content_type != "video":
+        return None
+    directory = _news_package_dir(article)
+    if directory is None or article.extra["_tech_news"].get("edition") != "video":
+        return None
+    manifest = directory / "manifest.json"
+    if not manifest.is_file() or manifest.is_symlink():
+        return None
+    record = load(manifest)
+    if record.get("drafts", {}).get("video") != article.id or not record.get("approval", {}).get("decided_at"):
+        return None
+    original = directory / "briefing.mp4"
+    if original.is_symlink() or not original.is_file():
+        return None
+    if any(a.asset_type == "video" and Path(a.local_path).resolve() == original for a in article.assets):
+        return directory
+    return None
+
+
+@app.get("/articles/{article_id}/presenter/status", dependencies=[Depends(require_api_key)])
+def api_presenter_status(article_id: int, s: Session = Depends(get_session)):
+    from ..news.presenter import current
+
+    article = s.get(Article, article_id)
+    if article is None:
+        raise HTTPException(404, "稿件不存在")
+    directory = _presenter_directory(article)
+    return {"available": directory is not None, "ready": bool(directory and current(directory))}
+
+
+@app.post("/articles/{article_id}/presenter", dependencies=[Depends(require_api_key)])
+def api_make_presenter(article_id: int, s: Session = Depends(get_session)):
+    import sqlite3
+    import subprocess
+    from playwright.sync_api import Error as BrowserError
+    from ..news.presenter import render
+
+    article = s.get(Article, article_id)
+    directory = _presenter_directory(article)
+    if directory is None or article.status != ArticleStatus.DRAFT:
+        raise HTTPException(409, "请选择已有获准讲解视频的本地草稿")
+    try:
+        render(directory)
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc):
+            raise HTTPException(409, "该视频正在生成，请稍后刷新") from exc
+        raise
+    except (ValueError, OSError, subprocess.SubprocessError, BrowserError) as exc:
+        raise HTTPException(503, "数字人版生成失败，请核对本机 Chrome、FFmpeg 和原视频后重试") from exc
+    return {"available": True, "ready": True}
+
+
+@app.get("/articles/{article_id}/presenter/video", dependencies=[Depends(require_api_key)])
+def api_presenter_video(article_id: int, s: Session = Depends(get_session)):
+    from ..news.presenter import current
+
+    directory = _presenter_directory(s.get(Article, article_id))
+    if directory is None or not current(directory):
+        raise HTTPException(404, "数字人版尚未生成")
+    return FileResponse(directory / "presenter.mp4", media_type="video/mp4", headers={
+        "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff",
+    })
+
+
+@app.get("/articles/{article_id}/cover", dependencies=[Depends(require_api_key)])
+def api_article_cover(article_id: int, s: Session = Depends(get_session)):
+    article = s.get(Article, article_id)
+    if article is None:
+        raise HTTPException(404, "稿件不存在")
+    path = _package_cover(article)
+    mime = "image/jpeg"
+    if path is None:
+        for asset in article.assets:
+            if asset.asset_type == "image":
+                try:
+                    path, mime = _local_media(asset)
+                    break
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
+    if path is None:
+        raise HTTPException(404, "该稿件暂无可预览的封面")
+    return FileResponse(path, media_type=mime, headers={
+        "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
+
+
+@app.get("/articles/{article_id}/download", dependencies=[Depends(require_api_key)])
+def download_article(article_id: int, s: Session = Depends(get_session)):
+    from tempfile import TemporaryFile
+    from zipfile import ZipFile
+    from fastapi.responses import StreamingResponse
+    from starlette.background import BackgroundTask
+
+    article = s.get(Article, article_id)
+    if article is None:
+        raise HTTPException(404, "稿件不存在")
+    assets = [_local_media(asset)[0] for asset in article.assets]
+    archive = TemporaryFile()
+    try:
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("正文.txt", f"{article.title}\n\n{article.body}\n".encode("utf-8-sig"))
+            if "github_pages" in (article.target_platforms or []):
+                bundle.writestr("article.md", f"# {article.title}\n\n{article.body}\n")
+            for position, path in enumerate(assets, 1):
+                bundle.write(path, f"{position:02d}{path.suffix.lower()}")
+            cover = _package_cover(article)
+            if cover is not None and cover not in assets:
+                bundle.write(cover, "封面.jpg")
+            directory = _presenter_directory(article)
+            if directory is not None:
+                from ..news.presenter import current
+                if current(directory):
+                    bundle.write(directory / "presenter.mp4", "数字人版.mp4")
+        size = archive.tell()
+        archive.seek(0)
+        return StreamingResponse(
+            iter(lambda: archive.read(256 * 1024), b""), media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="draft-{article_id}.zip"',
+                     "Content-Length": str(size), "Cache-Control": "private, no-store",
+                     "X-Content-Type-Options": "nosniff"},
+            background=BackgroundTask(archive.close),
+        )
+    except BaseException:
+        archive.close()
+        raise
 
 
 @app.post(
@@ -386,6 +783,13 @@ def api_import_accounts(items: list[AccountIn], s: Session = Depends(get_session
         except Exception as e:
             failed.append({"index": i, "nickname": item.nickname, "error": str(e)})
     return {"created": len(created), "failed": failed, "ids": [a.id for a in created]}
+
+
+@app.post("/accounts/health-check", dependencies=[Depends(require_api_key)])
+async def api_check_account_health():
+    from ..scheduler.health import check_all_accounts
+
+    return await check_all_accounts()
 
 
 @app.post("/accounts/{account_id}/login", dependencies=[Depends(require_api_key)])

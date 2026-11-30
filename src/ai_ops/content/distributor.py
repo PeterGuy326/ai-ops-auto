@@ -276,12 +276,26 @@ def import_published_bulk(
 
 
 def approve(session: Session, article_id: int) -> Article:
-    """人工审核通过：DRAFT → READY。"""
+    """人工审核通过：DRAFT → READY。
+
+    流水线做的稿（带 ``_tech_news``）还要过内容路线这一关：必须有一份针对当前路线、
+    结论为「符合」的审核记录，否则不能进入可发布状态。主人手写的稿和归档作品不受影响。
+    """
     art = session.get(Article, article_id)
     if art is None:
         raise ValueError(f"素材 {article_id} 不存在")
     if art.status != ArticleStatus.DRAFT:
         raise ValueError(f"只有 DRAFT(待审) 可审核通过，当前 {art.status}")
+    if isinstance((art.extra or {}).get("_tech_news"), dict):
+        from ..news.editorial_line import current
+
+        verdict = current(art)
+        if verdict is None:
+            raise ValueError("这篇稿还没按内容路线审核，先在「内容路线」页点一次审查")
+        if not verdict.get("conforms"):
+            raise ValueError(
+                "这篇稿不符合内容路线，不能发布。" + (verdict.get("reason") or "")[:120]
+            )
     art.status = ArticleStatus.READY
     session.flush()
     return art

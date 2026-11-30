@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from ai_ops.content import distributor as dist
+from ai_ops.content import manager
 from ai_ops.core.enums import ArticleStatus, ContentType, JobStatus, Platform
 from ai_ops.core.models import Account, Article, Base, PublishJob, Topic
 
@@ -63,6 +64,24 @@ def test_import_idempotent(session, account):
     j2 = dist.import_published_post(session, account.id, **kw)  # 重复导入
     assert j1.id == j2.id  # 幂等：不重复建
     assert session.query(PublishJob).filter_by(account_id=account.id).count() == 1
+
+
+def test_article_library_cursor_and_individual_platform_link(session, account):
+    published = dist.import_published_post(
+        session, account.id, title="作品", platform_url="https://www.douyin.com/video/1234"
+    )
+    draft_receipt = dist.import_published_post(
+        session, account.id, title="草稿回执", platform_url="https://example.test/editor/1234"
+    )
+    draft_receipt.raw_response = {"stage": "draft_only"}
+    session.flush()
+    latest = manager.list_articles(session, limit=1)
+    assert latest[0].id == draft_receipt.article_id
+    assert latest[0].publication_links == []
+    previous = manager.list_articles(session, limit=1, before_id=latest[0].id)
+    assert previous[0].id == published.article_id
+    assert previous[0].publication_links == [{"platform": account.platform, "url": published.platform_url}]
+    assert manager.get_article(session, published.article_id).publication_links == previous[0].publication_links
 
 
 def test_import_shows_in_account_records(session, account):

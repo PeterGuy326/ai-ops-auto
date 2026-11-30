@@ -105,6 +105,18 @@ def test_runtime_command_redacts_all_settings_when_configuration_is_invalid(tmp_
         assert secret not in output
 
 
+def test_desktop_login_only_starts_on_a_loopback_listener(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "desktop-test-key")
+    calls = []
+    monkeypatch.setattr("uvicorn.run", lambda target, **kwargs: calls.append((target, kwargs)))
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ["serve", "--desktop-login", "--host", "0.0.0.0"]).exit_code != 0
+    assert not calls
+    assert runner.invoke(cli.app, ["serve", "--desktop-login", "--host", "127.0.0.1"]).exit_code == 0
+    assert calls[0][0] == "ai_ops.api.main:desktop_app"
+    assert calls[0][1]["proxy_headers"] is False
+
+
 def test_serve_refuses_explicit_dev_bypass_on_non_loopback(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "")
     monkeypatch.setattr(settings, "agent_principals", [])
