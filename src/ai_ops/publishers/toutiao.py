@@ -95,7 +95,7 @@ async def _random_delay(lo: float, hi: float) -> None:
 #   非空表示从所有卡片里找 href 包含 match_post_id 的那张（collect 路径）
 # - 抓不到字段返回原始文本字符串，由 Python 侧 _parse_count 统一兜底为 0
 # - 多 selector 兜底：先精确类名，再 [class*=] 模糊，最后 text=阅读/评论/点赞 邻接节点
-_EXTRACT_CARD_JS = """
+_EXTRACT_CARD_JS = r"""
 (args) => {
     const matchId = args && args.matchPostId ? String(args.matchPostId) : null;
     const cards = Array.from(document.querySelectorAll('.article-card'));
@@ -453,8 +453,15 @@ class ToutiaoPublisher(PublisherBase):
                 const expected = document.createElement('div');
                 expected.innerHTML = body_html;
                 const editor = document.querySelector('.ProseMirror');
-                return document.querySelector('textarea')?.value === title &&
-                    editor?.innerHTML === expected.innerHTML;
+                if (!editor || document.querySelector('textarea')?.value !== title) return false;
+                // Markdown separates top-level blocks with newlines; ProseMirror omits them.
+                // Keep whitespace and markup inside each block, including inline spaces.
+                const blocks = parent => Array.from(parent.childNodes)
+                    .filter(node => node.nodeType !== Node.TEXT_NODE || node.textContent.trim() ||
+                        !node.textContent.includes(String.fromCharCode(10)));
+                const wanted = blocks(expected), actual = blocks(editor);
+                return wanted.length === actual.length &&
+                    wanted.every((node, index) => node.isEqualNode(actual[index]));
             }""", projection)
             if matches is not True:
                 return PublishResult(success=False, retryable=False, error="头条编辑器内容与获批稿不一致")
