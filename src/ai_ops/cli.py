@@ -12,6 +12,7 @@ import typer
 
 from .agent_contract.cli_commands import agent_app
 from .jobhunt.cli_commands import jobhunt_app
+from .news.cli_commands import news_app
 from .plugin_commands import plugin_app
 from .reports.cli_commands import report_app
 
@@ -206,6 +207,7 @@ def cmd_serve(
     host: str | None = typer.Option(None, help="监听地址；默认读取 API_HOST。"),
     port: int | None = typer.Option(None, min=1, max=65535, help="端口；默认读取 API_PORT。"),
     log_level: str | None = typer.Option(None, help="日志级别；默认读取 API_LOG_LEVEL。"),
+    desktop_login: bool = typer.Option(False, "--desktop-login", help="允许本机浏览器直接进入运营台。"),
 ):
     """启动控制面 API（后台调度请另跑 ``ai-ops worker``）。"""
     import uvicorn
@@ -219,12 +221,17 @@ def cmd_serve(
             err=True,
         )
         raise typer.Exit(code=1)
+    if desktop_login and effective_host not in {"127.0.0.1", "::1"}:
+        raise typer.BadParameter("--desktop-login 需要监听 127.0.0.1 或 ::1")
+    if desktop_login and not settings.api_key:
+        raise typer.BadParameter("--desktop-login 需要已配置的会话签名密钥 API_KEY")
     uvicorn.run(
-        "ai_ops.api.main:app",
+        "ai_ops.api.main:desktop_app" if desktop_login else "ai_ops.api.main:app",
         host=effective_host,
         port=port or settings.api_port,
         log_level=log_level or settings.api_log_level,
         reload=False,
+        **({"proxy_headers": False} if desktop_login else {}),
     )
 
 
@@ -330,6 +337,7 @@ def cmd_zhihu_login(account_id: int = typer.Argument(..., min=1)):
 
 # 数据回流自动出报子组：`python -m ai_ops.cli report daily/weekly`
 app.add_typer(report_app, name="report")
+app.add_typer(news_app, name="news")
 
 # 求职投递专题：`python -m ai_ops.cli jobhunt parse-resume ...`
 app.add_typer(jobhunt_app, name="jobhunt")

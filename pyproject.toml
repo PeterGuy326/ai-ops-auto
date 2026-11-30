@@ -51,6 +51,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+news-video = ["imageio-ffmpeg>=0.6"]
 postgres = ["psycopg2-binary>=2.9"]
 llm-openai = ["openai>=1.30"]
 llm-anthropic = ["anthropic>=0.25"]
@@ -91,6 +92,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "ai_ops.api" = ["templates/*.html"]
+"ai_ops.news" = ["presenter.svg"]
 
 # 顶层资源会被放入 wheel 的 share/ai-ops-auto/ 下，便于部署器与
 # 运维工具发现。源码/可编辑安装仍按仓库相对路径读取这些文件。

@@ -1,8 +1,10 @@
 """内容（主题 + 文章 + 物料）管理。"""
 from __future__ import annotations
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, selectinload
 
 from ..core.enums import ArticleStatus
 from ..core.models import Account, Article, Asset, Topic
@@ -10,6 +12,7 @@ from ..core.schemas import (
     ArticleIn,
     ArticleOut,
     AssetRef,
+    DraftEdit,
     TopicIn,
     TopicOut,
     TopicStats,
@@ -103,9 +106,11 @@ def list_topic_stats(session: Session) -> list[TopicStats]:
 
 
 def list_articles(
-    session: Session, limit: int = 100, topic_id: int | None = None
+    session: Session, limit: int = 100, topic_id: int | None = None, before_id: int | None = None
 ) -> list[ArticleOut]:
-    q = session.query(Article)
+    q = session.query(Article).options(selectinload(Article.jobs), selectinload(Article.assets))
+    if before_id is not None:
+        q = q.filter(Article.id < before_id)
     if topic_id is not None:
         q = q.filter(Article.topic_id == topic_id)
     return [
@@ -119,6 +124,31 @@ def create_article(session: Session, data: ArticleIn) -> ArticleOut:
     session.add(a)
     session.flush()
     return _to_article_out(a)
+
+
+def get_article(session: Session, article_id: int) -> ArticleOut:
+    article = session.get(Article, article_id)
+    if article is None:
+        raise LookupError("稿件不存在")
+    return _to_article_out(article)
+
+
+def edit_draft(session: Session, article_id: int, edit: DraftEdit) -> ArticleOut:
+    from ..core.time import as_utc_naive
+
+    result = session.execute(
+        update(Article)
+        .where(
+            Article.id == article_id,
+            Article.status == ArticleStatus.DRAFT,
+            Article.updated_at == as_utc_naive(edit.updated_at),
+        )
+        .values(title=edit.title, body=edit.body)
+    )
+    article = get_article(session, article_id)
+    if result.rowcount != 1:
+        raise ValueError("稿件已被修改或已进入审核流程，请重新载入后查看")
+    return article
 
 
 def transition_status(session: Session, article_id: int, target: ArticleStatus) -> ArticleOut:
@@ -163,6 +193,18 @@ def _can_transition(src: ArticleStatus, dst: ArticleStatus) -> bool:
 
 
 def _to_article_out(a: Article) -> ArticleOut:
+    links = []
+    for job in a.jobs:
+        if job.status != "success" or not job.platform_url or (job.raw_response or {}).get("stage") == "draft_only":
+            continue
+        try:
+            parsed = urlsplit(job.platform_url)
+        except ValueError:
+            continue
+        if parsed.scheme == "https" and parsed.hostname and parsed.path.strip("/") and not parsed.username:
+            link = {"platform": job.platform, "url": job.platform_url}
+            if link not in links:
+                links.append(link)
     return ArticleOut(
         id=a.id,
         topic_id=a.topic_id,
@@ -176,6 +218,7 @@ def _to_article_out(a: Article) -> ArticleOut:
         extra=a.extra,
         created_at=a.created_at,
         updated_at=a.updated_at,
+        publication_links=links,
         assets=[
             AssetRef(id=x.id, asset_type=x.asset_type, local_path=x.local_path, meta=x.meta)
             for x in a.assets

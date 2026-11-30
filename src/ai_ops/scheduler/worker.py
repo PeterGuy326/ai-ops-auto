@@ -1692,7 +1692,8 @@ def _build_content(article: Article) -> PublishContent:
         images=images,
         videos=videos,
         tags=article.extra.get("tags", []) if article.extra else [],
-        extra=article.extra or {},
+        # Local editorial provenance belongs to the library, not a platform API payload.
+        extra={k: v for k, v in (article.extra or {}).items() if k != "_tech_news"},
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from ai_ops.api.auth import (
     ui_csrf_token,
     validate_ui_session_cookie,
 )
-from ai_ops.api.main import app, get_session
+from ai_ops.api.main import app, desktop_app, get_session
 from ai_ops.config import settings
 from ai_ops.core.enums import ArticleStatus
 from ai_ops.core.models import Article, Base, PublishJob
@@ -80,6 +81,54 @@ def _csrf_from(html: str) -> str:
     match = re.search(r'name="csrf_token" value="([^"]+)"', html)
     assert match is not None, "page should contain a CSRF hidden input"
     return match.group(1)
+
+
+def test_desktop_forwarded_browser_entry_opens_the_actual_listener():
+    with closing(TestClient(desktop_app, base_url="http://127.0.0.1:8000")) as client:
+        headers = {"Host": "127.0.0.1:8001"}
+        for entry in ("/admin", "/admin/", "/admin/index.html"):
+            redirect = client.get(entry + "?view=drafts", headers=headers, follow_redirects=False)
+            assert redirect.status_code == 307
+            assert redirect.headers["location"] == "http://127.0.0.1:8000/admin/?view=drafts"
+            assert "set-cookie" not in redirect.headers
+        assert client.post("/admin/session/local", headers=headers).status_code == 403
+        assert client.get("/admin/session", headers=headers).status_code == 401
+
+
+def test_desktop_browser_session_is_scoped_to_admin(ui_app):
+    origin = "https://127.0.0.1:8000"
+    client = TestClient(desktop_app, base_url=origin, client=("127.0.0.1", 55555))
+    with closing(client):
+        headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin"}
+        login = client.post("/admin/session/local", headers=headers)
+        assert login.status_code == 200
+        assert login.json()["csrf"]
+        assert client.get("/admin/session").json() == login.json()
+        assert client.get("/admin/api/articles").status_code == 200
+        assert client.post("/admin/api/topics", json={}).status_code == 403
+        assert client.get("/api/articles").status_code == 401
+        client.cookies.clear()
+        assert client.get("/admin/api/articles").headers["X-Admin-Session"] == "expired"
+
+
+@pytest.mark.parametrize(("entry", "peer", "host", "changes"), [
+    (app, "127.0.0.1", "127.0.0.1", {}),
+    (desktop_app, "192.0.2.10", "127.0.0.1", {}),
+    (desktop_app, "127.0.0.1", "192.0.2.10", {}),
+    (desktop_app, "127.0.0.1", "127.0.0.1", {"Origin": "https://other.example"}),
+    (desktop_app, "127.0.0.1", "127.0.0.1", {"Host": "alias.example", "Origin": "https://alias.example"}),
+    (desktop_app, "127.0.0.1", "127.0.0.1", {"Sec-Fetch-Site": "cross-site"}),
+    (desktop_app, "127.0.0.1", "127.0.0.1", {"X-Forwarded-For": "127.0.0.1"}),
+])
+def test_local_session_requires_direct_same_origin_desktop(entry, peer, host, changes, monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "desktop-test-key")
+    origin = f"https://{host}:8000"
+    client = TestClient(entry, base_url=origin, client=(peer, 55555))
+    headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin", **changes}
+    response = client.post("/admin/session/local", headers=headers)
+    assert response.status_code == 403
+    assert "set-cookie" not in response.headers
+    client.close()
 
 
 def test_all_ui_pages_require_login_when_api_key_is_configured(ui_app):
@@ -346,3 +395,128 @@ def test_entrypoint_never_logs_database_password():
     assert database_url not in output
     assert "s3cr3t-pass" not in output
     assert "entry-user" not in output
+
+
+def test_admin_draft_session_media_and_concurrent_edit(ui_app, tmp_path, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from ai_ops.core.models import Asset, Topic
+
+    client, sessions = ui_app
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    media = tmp_path / "outputs" / "cover.jpg"
+    media.parent.mkdir()
+    media.write_bytes(b"preview")
+    with sessions.begin() as session:
+        t = Topic(name="选题")
+        session.add(t)
+        session.flush()
+        article = Article(topic_id=t.id, title="原稿", body="正文", content_type="long_article")
+        session.add(article)
+        session.flush()
+        asset = Asset(article_id=article.id, asset_type="image", source="user_upload",
+                      local_path=str(media))
+        session.add(asset)
+        session.flush()
+        url = f"/admin/api/articles/{article.id}"
+        asset_id = asset.id
+
+    assert client.get(f"{url}/download").status_code == 401
+    assert client.get(f"{url}/cover").status_code == 401
+    assert client.get(url).status_code == 401
+    assert client.post("/admin/session").status_code == 401
+    login = client.post("/admin/session", headers={"X-API-Key": settings.api_key})
+    assert login.status_code == 200 and "httponly" in login.headers["set-cookie"].lower()
+    headers = {"X-CSRF-Token": login.json()["csrf"]}
+    assert client.get("/admin/session").json() == login.json()
+    assert client.get("/api/articles").status_code == 401
+    assert client.get("/admin/api/ui/articles").status_code == 404
+    record = client.get(url).json()
+    payload = {"title": "改稿", "body": "改后正文", "updated_at": record["updated_at"]}
+    assert client.patch(url, json=payload).status_code == 403
+    saved = client.patch(url, json=payload, headers=headers)
+    assert saved.status_code == 200 and saved.json()["status"] == "draft"
+    assert client.patch(url, json=payload, headers=headers).status_code == 409
+    assert client.get(url).json()["body"] == "改后正文"
+    with ZipFile(BytesIO(client.get(f"{url}/download").content)) as package:
+        assert package.namelist() == ["正文.txt", "01.jpg"]
+        assert package.read("01.jpg") == b"preview"
+        assert package.read("正文.txt").decode("utf-8-sig") == "改稿\n\n改后正文\n"
+    assert client.get(f"{url}/assets/{asset_id}").content == b"preview"
+    assert client.get(f"{url}/cover").content == b"preview"
+    pkg = "2026-11-23-" + "a" * 20 + "-" + "b" * 10
+    folder = media.parent / "tech-news" / pkg
+    folder.mkdir(parents=True)
+    (folder / "cover.jpg").write_bytes(b"source-cover")
+    with sessions.begin() as session:
+        session.get(Article, record["id"]).extra = {"_tech_news": {"package": pkg}}
+    assert client.get(f"{url}/cover").content == b"source-cover"
+    art = folder / "editorial-cover.jpg"
+    art.write_bytes(b"illustration")
+    assert client.get(f"{url}/cover").content == b"illustration"
+    with ZipFile(BytesIO(client.get(f"{url}/download").content)) as package:
+        assert package.read("封面.jpg") == b"illustration"
+    art.unlink()
+    art.symlink_to(tmp_path / "private.jpg")
+    (folder / "cover.jpg").unlink()
+    assert client.get(f"/admin/api/articles/500/assets/{asset_id}").status_code == 404
+    with sessions.begin() as session:
+        session.get(Article, record["id"]).status = ArticleStatus.READY
+        session.get(Asset, asset_id).local_path = str(tmp_path / "private.jpg")
+    (tmp_path / "private.jpg").write_bytes(b"private")
+    assert client.get(f"{url}/download").status_code == 404
+    assert client.get(f"{url}/assets/{asset_id}").status_code == 404
+    assert client.get(f"{url}/cover").status_code == 404
+    payload["updated_at"] = client.get(url).json()["updated_at"]
+    assert client.patch(url, json=payload, headers=headers).status_code == 409
+
+
+def test_presenter_variant_is_bound_to_the_approved_video_and_local_review(ui_app, tmp_path, monkeypatch):
+    import json
+    from io import BytesIO
+    from zipfile import ZipFile
+    from ai_ops.core.models import Asset, Topic
+    from ai_ops.news import presenter
+
+    client, sessions = ui_app
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    package = "2026-11-28-" + "a" * 20 + "-" + "b" * 10
+    folder = tmp_path / "outputs" / "tech-news" / package
+    folder.mkdir(parents=True)
+    source = folder / "briefing.mp4"
+    source.write_bytes(b"original")
+    with sessions.begin() as session:
+        topic = Topic(name="测试专题")
+        session.add(topic)
+        session.flush()
+        ids = []
+        for title in ("获批的图卡视频", "同目录的其他稿件"):
+            article = Article(topic_id=topic.id, title=title, content_type="video",
+                              extra={"_tech_news": {"package": package, "edition": "video"}})
+            session.add(article)
+            session.flush()
+            ids.append(article.id)
+            session.add(Asset(article_id=article.id, asset_type="video", source="ai_generated",
+                              local_path=str(source)))
+    manifest = folder / "manifest.json"
+    data = {"drafts": {"video": ids[0]}}
+    manifest.write_text(json.dumps(data))
+    url = f"/admin/api/articles/{ids[0]}"
+    assert client.get(url + "/presenter/video").status_code == 401
+    login = client.post("/admin/session", headers={"X-API-Key": settings.api_key})
+    headers = {"X-CSRF-Token": login.json()["csrf"]}
+    assert client.post(url + "/presenter", headers=headers).status_code == 409
+    data["approval"] = {"decided_at": "2026-11-28"}
+    manifest.write_text(json.dumps(data))
+    assert client.get(url + "/presenter/status").json() == {"available": True, "ready": False}
+    assert client.get(url + "/presenter/video").status_code == 404
+    assert client.post(url + "/presenter").status_code == 403
+    monkeypatch.setattr(presenter, "render", lambda p: (p / "presenter.mp4").write_bytes(b"presenter"))
+    assert client.post(url + "/presenter", headers=headers).json()["ready"]
+    assert client.get(url + "/presenter/video").content == b"presenter"
+    assert client.get(f"/admin/api/articles/{ids[1]}/presenter/video").status_code == 404
+    with ZipFile(BytesIO(client.get(url + "/download").content)) as archive:
+        assert archive.read("01.mp4") == b"original"
+        assert archive.read("数字人版.mp4") == b"presenter"
+    with sessions() as session:
+        assert session.query(PublishJob).count() == 0

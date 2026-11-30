@@ -158,7 +158,14 @@ class Settings(BaseSettings):
     # DeepSeek/DashScope can still be used through their OpenAI-compatible
     # endpoints by setting OPENAI_BASE_URL/OPENAI_MODEL. They are deliberately
     # not advertised as separate drivers until they have distinct contracts.
-    llm_default: Literal["openai", "anthropic", "claude_cli"] = "openai"
+    llm_default: Literal["openai", "anthropic", "claude_cli", "pi"] = "openai"
+    pi_bin: str = "pi"
+    pi_model: str = ""
+    pi_timeout_seconds: int = Field(default=240, gt=0)
+    tech_news_enabled: bool = False
+    tech_news_poll_minutes: int = Field(default=10, ge=1, le=30)
+    tech_news_style: Path | None = None
+    tech_news_orca_bot: str = "科技选题"
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
     # 默认对话模型；使用 OpenAI 兼容网关时可同时覆盖

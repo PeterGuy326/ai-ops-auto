@@ -91,6 +91,36 @@ class AnthropicDriver(LLMDriver):
         return resp.content[0].text if resp.content else ""
 
 
+class PiDriver(LLMDriver):
+    """Use the local Pi configuration with a fresh, tool-free text session."""
+
+    async def complete(self, system: str, user: str, **kwargs) -> str:
+        import asyncio
+
+        cmd = [
+            settings.pi_bin, "-p", "--mode", "text", "--no-tools", "--no-mcp",
+            "--no-extensions", "--no-skills", "--no-session", "--no-context-files",
+            "--no-approve", "--offline", "--system-prompt", system,
+        ]
+        if model := kwargs.get("model") or settings.pi_model:
+            cmd.extend(["--model", model])
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, start_new_session=os.name == "posix",
+        )
+        try:
+            out, _ = await asyncio.wait_for(
+                communicate_bounded(proc, input_data=user.encode()),
+                timeout=settings.pi_timeout_seconds,
+            )
+        except (TimeoutError, asyncio.CancelledError):
+            await stop_process_group(proc)
+            raise
+        if proc.returncode or not out.strip():
+            raise RuntimeError(f"Pi 生成失败 (exit={proc.returncode})，请检查 pi auth check 和模型配置")
+        return out.decode().strip()
+
+
 class ClaudeCliDriver(LLMDriver):
     """通过本地 `claude` CLI(headless) 调用 —— 复用用户已登录的 Claude Code。
 
@@ -164,6 +194,8 @@ def _parse_cli_envelope(stdout: bytes) -> str:
 
 
 def get_driver() -> LLMDriver:
+    if settings.llm_default == "pi":
+        return PiDriver()
     if settings.llm_default == "claude_cli":
         return ClaudeCliDriver()
     if settings.llm_default == "anthropic":
