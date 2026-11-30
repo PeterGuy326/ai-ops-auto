@@ -71,12 +71,101 @@ once release automation is established.
   kinds across metrics and Agent exact execution, and per-construction identity validation.
 - `ai-ops plugins list` for metadata-only inventory and `ai-ops plugins doctor` for explicit
   validation of allowlisted trusted code, including stable JSON and installed-wheel fixture smoke.
+- A feature-gated `bilitool==0.1.3` adapter (`BILITOOL_ENABLED`) for Bilibili, registered ahead of
+  the social-auto-upload path only when enabled. Each account uses its own virtualenv; success is
+  bound to the `bvid` receipt line on stderr because upstream exit codes are not a success signal.
+  The `append` subcommand is deliberately not wired. Offline contract tests only; no real-account canary.
+- A feature-gated Douyin Open Platform video-publish API adapter (`DOUYIN_OPEN_API_ENABLED`) with
+  chunked upload, strict success/refused/unknown outcome semantics, and token refresh confined to
+  `login()`. Offline contract tests against the audited official contract; no real-account canary,
+  and the platform restricts the capability to government or public-institution developers.
+- A feature-gated Kuaishou Open Platform video-publish API adapter (`KUAISHOU_OPEN_API_ENABLED`) with
+  start-upload/direct/fragmented upload through the documented gateway host, a required jpg cover,
+  strict outcome semantics, and single-use refresh-token rotation written back only by `login()`.
+  The server-supplied upload endpoint is restricted to a bare hostname. Offline contract tests
+  against the audited official contract; no real-account canary.
+- `ai-ops doctor` now lists the bilitool, Douyin API, Kuaishou API and WeChat MP API publish switches
+  under `safety.publication`, and reports `adapter.bilitool` with the same executable check as the
+  other CLI adapters.
+- `scripts/canary_prepare.py`, a two-command canary runbook for the bilitool, Douyin and Kuaishou
+  adapters. `prepare` confirms the switch, creates the dedicated account with the grant read from
+  stdin and encrypted at rest, validates the grant under the per-account lock and persists the
+  last rotated refresh token; it stops before publishing and prints the adapter's real login
+  reason, which the login endpoint deliberately does not return. `publish` needs `--yes`, goes
+  through the ordinary article → approve → distribute → job path, and reports a run that fell
+  through to another Publisher as a failure. For bilibili, `--cdn` selects one of
+  bilitool's upload lines (skipping its line auto-probe, which aborts on a TLS error before
+  any byte is uploaded) and `--copyright self|repost` overrides the adapter's default
+  (转载); both are refused for the other platforms. On a failed run the script prints
+  what the job state means for the operator: retried automatically, budget exhausted,
+  or outcome unknown and to be checked by hand before resubmitting. `.env.example` now also
+  lists `EASEL_WECHAT_PUBLISHER_ENABLED`.
+- `scripts/bili_pack.py`, a submission pack builder for the one Bilibili path a personal account has
+  left: submit by hand. `build --script <json> --out <dir>` renders a silent vertical card video
+  (1080×1920, one 5 s card per slide, H.264 + a silent AAC track) and a cover from one JSON script
+  and writes a copy list in submission-form order; `check` only validates. It refuses to build when
+  the title (80), description (250), joined tags (200) or a body line exceed their limits, and it
+  uploads nothing. The same script renders byte-identical output on repeated builds (the
+  `gradients` background source has its rotation speed and seed pinned). Needs only ffmpeg with
+  libass, libx264 and aac. Covered by 24 unit tests that run ffmpeg replaced by a recorder.
+- A default-off `BrowserVideoPublisher` (`BROWSER_VIDEO_PUBLISHER_ENABLED`) for the one publishing
+  route personal accounts have left on Bilibili, Douyin, Xiaohongshu and WeChat Channels: driving
+  the platform's own creator web UI in a real Chrome through a person's QR-scanned session. It
+  fills the upload form and clicks the platform's own submit button; it does not call internal
+  APIs, disguise the client or bypass a risk check. Success requires the platform's submit
+  response to carry a post id (`bvid`, `aweme_id`, `note_id`, `objectId`); a click without a
+  receipt is an unknown outcome that is neither retried nor failed over, while a submit button
+  that never becomes clickable is a definite retryable failure. Selectors are per-site candidate
+  lists and Bilibili, Douyin, Xiaohongshu and WeChat Channels are registered only when the switch
+  is on. `scripts/browser_login.py` saves the login QR as a PNG for a phone to scan and keeps the
+  session in an owner-only `data/browser_profiles/` directory; `scripts/browser_probe.py` dumps a
+  real page's DOM and selector hit counts; `scripts/browser_canary.py` first fills a prepared pack
+  without submitting and saves a screenshot, and only publishes with `--submit`. Bilibili was
+  driven end to end with a real account on 2026-11-30: the canary post `BV18f12zEE2Q` reached
+  review, and the run pinned the current page's real shape — the submit control is
+  `span.submit-add` (not a button) and calls `/x/vu/web/add/v3`; 封面 is required, and without it
+  the click sends no request at all, so a missing cover is now a definite retryable failure before
+  the click instead of an unknown outcome; the required 创作声明 is only chosen when
+  `content.extra["declaration"]` names it verbatim; and the new 分区 picker exposes only
+  top-level groups, so `content.extra["category_parent"]` picks the group when a child name is
+  absent. The cover goes through the page's own 封面制作 dialog (upload → 完成 → 确认同步 →
+  完成), and the flow only counts it done once the cover slot shows the image. The
+  non-Bilibili selectors are still unverified. Login-page checks found
+  the Douyin QR at `#douyin_login_comp_scan_code_qrcode img` and the WeChat Channels QR inside the
+  `open.weixin.qq.com` iframe; Xiaohongshu's creator login offers only SMS login here and its main
+  site answered this network with `300012 当前网络存在风险`, which was reported rather than worked
+  around.
+- Platform access findings from the official documentation, read on 2026-11-29 (no account was
+  used and nothing was called). WeChat Channels has no content publishing API open to third
+  parties: its documentation section is the store / local-life merchant API, and the four Channels
+  permission sets a third-party platform can apply for cover lead collection, live and creator
+  data and the product showcase, so no official adapter is implemented. For Douyin, the publishing
+  capability for a user's own posts is open only to companies registered for at least one year with
+  registered capital of 500,000 CNY or more (individual businesses are excluded), and still requires
+  the user to tap publish inside Douyin; an app also needs an ICP-filed site to go live. A personal
+  account therefore has no automated path on either platform.
+- Kuaishou, same day and same method (official documentation and the public onboarding page). The
+  developer account accepts companies, individual businesses, public institutions and similar
+  licensed entities only; there is no individual subject, so a personal account cannot obtain an
+  app id. Unlike Douyin, `photo/publish` publishes from the server without a tap inside the app,
+  so the existing adapter can reach a real canary once a licensed entity is available.
 - A local `ai-ops-mcp` stdio bridge that reuses the Agent contract HTTP client and exposes exactly
   seven Agent operations to MCP clients while keeping all human-only approval operations outside
   the tool surface.
 
 ### Changed
 
+- The bilitool adapter reports a platform rejection as a definite failure instead of an
+  unknown outcome. When bilitool exits 0 without a bvid line and its last line is an
+  `[ERROR]` from its own `bilitool` logger with no traceback, the publish request was
+  answered and refused, so the result is `outcome_uncertain=false`, not retryable and
+  `raw_response.outcome="rejected"`; the worker therefore no longer resubmits the same
+  content up to the retry budget and then degrades the account, and it may fall through to
+  the next Publisher. A non-zero exit, a traceback, a timeout or a line from another logger
+  is still unknown, and the platform's message is not stored (only its length), because it
+  can echo submitted metadata. Before this change such a rejection read as "outcome
+  unknown" and the operator was told to check the platform for a post that was never
+  created.
 - Zhihu exact Agent targets now bind a canonical public `whoami.id` identity through planning,
   human review, the plan digest, and the final pre-write check. `zhihu-login` reports the value
   for an explicit operator PATCH and never changes account data automatically.
@@ -120,6 +209,10 @@ once release automation is established.
 - Phase 0 was accepted on 2026-08-11 after all six CI jobs passed on merged `main@16eccb5`.
 - Third-party Publisher imports are deny-by-default. Invalid enabled selections keep diagnostics
   importable but block Publisher routing instead of silently choosing a different write path.
+- `ruff` no longer lints `vendor/`, which holds unmodified upstream snapshots with their own lint
+  policy, so the backend lint step passes again.
+- The `httpx` logger is capped at WARNING during logging setup. Its INFO records print the full
+  request URL, and these adapters put `access_token` in the query string.
 
 ### Security
 
@@ -158,6 +251,16 @@ once release automation is established.
 - The MCP bridge is configured with a scoped Agent Bearer token only through its process environment,
   never exposes legacy administrator or human-approval capabilities, reserves stdout for protocol
   frames, and inherits the v1 idempotency, validation, and redacted error boundaries over HTTP.
+- `httpx` request logging at INFO no longer writes access tokens into application logs. The WeChat MP
+  API and Kuaishou adapters put `access_token` (and for Kuaishou `app_secret`, `refresh_token`,
+  `upload_token`) into request URLs, so with the default `LOG_LEVEL=INFO` every such call was logged
+  with a usable credential. Logging setup pins the `httpx` logger at WARNING, and the two adapters
+  that put credentials in a URL also pin it when they build a client, so the guarantee no longer
+  depends on the process having run `init_observability()`: a script or an embedding application
+  that never calls it and turns the root logger up to DEBUG leaked every token, which is how the
+  gap was found while checking the first fix against the live platforms.
+- `safety.publication` in `ai-ops doctor` omitted the WeChat MP API publish switch, so a deployment
+  could have real publication enabled while the safety report said no live capability was on.
 
 ### Known limitations
 
@@ -182,6 +285,46 @@ once release automation is established.
   content-file input and idempotency, and its Markdown/HTML behavior still needs real canary evidence.
 - The YouTube CLI adapter is disabled by default and still requires a dedicated-channel private
   canary; unverified Google API projects cannot use it as evidence of public publication.
+- The bilitool, Douyin Open Platform and Kuaishou Open Platform adapters are disabled by default
+  and none has published through a real account (bilitool reached the platform's publish
+  endpoint with a real account and was refused, see below); eligibility
+  (developer qualification reviews, interface-permission approval) has not been exercised, and the
+  Douyin `part_number` base is 1, matching the example value on the official page and four
+  independent implementations (Rust, TypeScript, PHP, Python). The page does not state the base
+  and the gateway rejects a fake token before it looks at the parameter, so the platform itself
+  has not confirmed it; the first real canary must.
+- Bilibili refuses the bilitool path for now. Observed on 2026-11-28 with a real account:
+  the publish request was answered with code `21590` (“投稿工具已停用”), a verdict on this
+  tool rather than a fault in the request, so the adapter cannot publish for this account
+  as things stand. Bilibili's upload lines also fail intermittently with a TLS error; that
+  is a traceback and a non-zero exit, so it stays an unknown outcome, and the same canary
+  rerun right after the `21590` run stopped that way with the account's health untouched.
+- The official Bilibili Open Platform is not a way around that for an individual. Its full
+  documentation was read on 2026-11-29: onboarding is not open to individual developers, it
+  needs a business identity (licence and stamped letter), and every archive endpoint is
+  `ARC_BASE`, which the application has to be granted. No adapter is written for it. The
+  capability matrix therefore lists Bilibili as Stub: no automated publish path is known to
+  work for a personal account.
+- Those three adapters have now been exercised against the real platforms: with fake
+  credentials for all three (pre-publication paths: refresh, health, login, and the real
+  `bilitool` 0.1.3 binary driven through the adapter up to its cookie-import step), and for
+  bilitool with a real account on 2026-11-28. The real run logged in, passed the health
+  check and uploaded a 5-second canary video, and was refused at publish with code `21590`;
+  no archive was created. No successful publish has been observed on any platform, so every
+  post-ID receipt, the Douyin and Kuaishou upload gateways and the Kuaishou `photo_id` remain
+  unverified.
+- The worker tries the next Publisher when an adapter fails before sending anything, so a canary
+  whose API/CLI preflight fails (missing cover, asset outside the asset root) is published by the
+  browser path instead and the job still reads as a success. The job's `publisher_kind` records
+  which one actually posted; `scripts/canary_prepare.py` checks it, a manual UI distribution does
+  not. Separately, `ai-ops doctor`'s `adapter.bilitool` probes `BILITOOL_BIN` on `PATH` while the
+  adapter only runs the per-account venv binary, so that check can report `warn` for a correctly
+  installed adapter.
+- The two Open Platform adapters do not refresh tokens outside `login()`: an operator has to call
+  `POST /accounts/{id}/login` within every token lifetime (15 days for Douyin, 48 hours for Kuaishou).
+  Kuaishou's refresh token is single-use, so a missed rotation needs a fresh user authorization.
+- The Kuaishou upload gateway is plain `http` by official design, and its host is validated by name
+  only: a platform hostname resolving to a private address is not detected.
 - Publisher plugins are trusted in-process Python code, not sandboxed extensions. Untrusted
   community tools still require a future subprocess/RPC host and capability-scoped secret broker.
 - MCP is currently a local stdio bridge, not a remote, hosted, or multi-tenant MCP service; protocol

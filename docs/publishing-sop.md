@@ -125,13 +125,15 @@ uv tool install 'pyzhihu-cli==0.2.4'
 | Platform | 主力 Publisher（priority） | 加固 / fallback Publisher | 备注 |
 |---|---|---|---|
 | `XIAOHONGSHU` | `SocialAutoUploadPublisher`（10） | `XhsSkillsPublisher`（20） | 均无 post ID；只有前者未启动时才可 fallback，启动后需人工对账 |
-| `DOUYIN` / `BILIBILI` / `KUAISHOU` | `SocialAutoUploadPublisher`（10） | — | 走已审计 SAU CLI 命令；无 post ID 不落 SUCCESS |
+| `DOUYIN` | `DouyinOpenApiPublisher`（5，flag 默认关闭） | `SocialAutoUploadPublisher`（10） | 官方 API canary，见 §三-E；关闭 flag 时只有 SAU，无 post ID 不落 SUCCESS |
+| `BILIBILI` | `BilibiliToolPublisher`（5，flag 默认关闭） | `SocialAutoUploadPublisher`（10） | bilitool 0.1.3 CLI canary，见 §三-E；关闭 flag 时只有 SAU |
+| `KUAISHOU` | `KuaishouOpenApiPublisher`（5，flag 默认关闭） | `SocialAutoUploadPublisher`（10） | 官方 API canary，见 §三-E；关闭 flag 时只有 SAU |
 | `WECHAT_VIDEO` | `SocialAutoUploadPublisher`（10） | — | 仅 SAU HTTP `/postVideo`；当前集成无认证、无 post ID |
 | `YOUTUBE` | `YoutubeUploaderPublisher`（5，flag 默认关闭） | — | v1.25.5 receipt canary；当前没有 SAU fallback |
 | `TIKTOK` | — | — | 当前没有注册 Publisher；优先规划官方 Content Posting API |
 | `ZHIHU` | `ZhihuCliPublisher`（5，flag 默认关闭） | `ZhihuPublisher`（10） | CLI 0.2.4 canary；只有 preflight 安全失败才回退浏览器 |
 | `TOUTIAO` | `ToutiaoPublisher`（10） | — | 开源缺口，自建 |
-| `WECHAT_MP` | `WechatMpPublisher`（10） | — | 开源缺口，persistent_context 路径 |
+| `WECHAT_MP` | flag 全关：`WechatMpPublisher`（10）。`EASEL_WECHAT_PUBLISHER_ENABLED`：`EaselWechatPublisher`（5，只建草稿）。`WECHAT_MP_API_PUBLISHER_ENABLED`：`WechatMpApiPublisher`（5，官方 API 真发布） | 下一优先级适配器 | 两个 flag 都开时 Easel 在前（同为 5，按注册 id 排序），官方 API 路径不会被走到；浏览器路径只保存草稿 |
 | `GITHUB_PAGES` | `GitHubPagesPublisher`（10） | — | dry-run 默认开启；受控图片根目录 + 仓库锁 + commit 路径/SHA 对账 |
 
 ## 三-A、头条号 Publisher（自建，开源缺口）
@@ -314,6 +316,308 @@ src/ai_ops/
 2. 如果还跑不通 → 停止操作，核对平台条款和能力矩阵，再决定是否在测试账号验证其他引擎
 3. inspect 后台图文编辑器拿 selector（套 `ZhihuPublisher` 经验，预计含 iframe `frame_locator`）
 4. 实现 `_do_publish` 仅做"存草稿"（**不实现 send-draft**，阶段 1 不群发）
+
+## 三-E、抖音 / 快手 / B 站 Publisher（官方 API 与 CLI canary，默认关闭）
+
+> **当前决策**：三个适配器都已接入 registry，但**默认关闭**。抖音与快手未经真实账号 canary；
+> B 站 bilitool 路径 2026-11-28 做过一次，发布被平台拒绝（code `21590`，见下文）。
+> 各自启用后 priority=5，排在 SAU 浏览器路径（priority=10）之前；关闭时行为与此前完全一致。
+> 只有专用测试账号 canary 通过后才可以开启。
+
+| 平台 | 主力 Publisher（flag 开启时） | 实现 | 登录方式 |
+|---|---|---|---|
+| `DOUYIN` | `DouyinOpenApiPublisher`（5，`DOUYIN_OPEN_API_ENABLED`） | 官方开放平台视频发布 API | `POST /accounts/{id}/login` = 用 `refresh_token` 换新 `access_token` |
+| `KUAISHOU` | `KuaishouOpenApiPublisher`（5，`KUAISHOU_OPEN_API_ENABLED`） | 官方开放平台视频发布 API | `POST /accounts/{id}/login` = 刷新并轮换令牌 |
+| `BILIBILI` | `BilibiliToolPublisher`（5，`BILITOOL_ENABLED`） | 第三方 `bilitool==0.1.3` CLI | 可信终端 `bilitool login --export`，再 `POST /accounts/{id}/login` 导入 |
+
+### 共同约定（三个适配器）
+
+- **让路**：账号存的不是该适配器的凭证（例如 SAU 浏览器会话）时，`health_check` 返回
+  `UNKNOWN`，`publish` 返回可 fallback 的失败（`effect_applied=False`）。开启 flag 不影响
+  现有 SAU 账号。
+- **`login` 端点的语义随 flag 改变**：API 适配器启用后它是 `pubs[0]`，
+  `POST /accounts/{id}/login` 对该账号执行的就是令牌刷新（或 bilitool 的 cookie 导入）。
+- **写路径不自动重试未知结果**：公开写请求已发出但回执不可读（超时、非 JSON、
+  「服务内部错误」类结果码）时返回 `outcome_uncertain=True`，worker 不 fallback、不 retry，
+  转人工核验后再决定是否重发。只有确认请求未发出的失败才可重试。
+- **无指标回流**：三个适配器都不声明 `supports_metrics`，采集任务不会伪造数据。
+- **预检失败不发请求**：凭证不完整、素材不在受控 asset root 内、符号链接、文件为空或超限，
+  都在发出任何请求之前作为确定失败返回。
+- 凭证值只存在于加密的 credential 中，不进 argv、日志、回执、`error` 或 `raw_response`。
+  `httpx` 的 INFO 级请求日志会输出完整 URL（含 query 中的 token），`setup_logging` 已把
+  该 logger 钉在 WARNING；把凭证放进 URL 的适配器（快手、公众号 API）在建立客户端时也会
+  各自钉一次，所以没走 `init_observability()` 的入口（脚本、把这个库嵌进别的应用）同样不漏。
+  这是钉在 logger 自身上的级别，不随 root logger 变化；不要显式把 `httpx` 的级别调回 INFO。
+
+### 抖音官方 API（`douyin_open_api`）
+
+- **准入**：官方文档写明「代替用户发布内容到抖音」能力要求开发者主体为党政机关或
+  事业单位，个人与普通企业无法申请。申请下来之前这条路径不可用，这是平台限制而非实现缺口。
+- **另一条官方路径同样不对个人开放（2026-11-29 读[发布能力使用规范](https://developer.open-douyin.com/docs/resource/zh-CN/dop/operation-standard/platform-capabilities/useclue)）**：
+  面向「用户自己创作后发布」的 SDK / H5 投稿能力，准入为主体为注册满 1 年且注册资本 ≥ 50 万的
+  企业（个体工商户不开放）、正式应用、应用类型仅创作工具 / 社区 / 硬件配套 / 游戏，并且内容只传到
+  抖音的编辑页，**由用户在抖音里手动点发布**；应用上线转正还要求官网完成 ICP 备案且备案主体与
+  开发者主体一致。所以即使有企业主体也做不了无人值守发布。入驻页是否提供「个人」主体选项未在
+  公开文档找到（需登录控制台才能看到）；`create_video` 接口页正文为脚本动态加载，本次未能抓取复核。
+- 凭证：`{"client_key", "client_secret", "refresh_token"}`；`open_id` 由刷新接口返回。
+- 令牌：`access_token` 15 天，`refresh_token` 30 天且**不轮换**。需每 15 天内执行一次
+  `POST /accounts/{id}/login`；worker 与健康探测不刷新令牌。
+- 输入：单个本地视频（mp4/webm/mov/avi）。可选 `content.extra`：`douyin_cover_tsp`、
+  `douyin_private_status`（0 公开 / 1 自见 / 2 好友可见）、`douyin_download_type`。
+- 回执：官方返回的 `item_id` 作为 post ID。**不写 `platform_url`**：官方文档没有给出
+  分享 URL 的构造规则，不自行拼接。
+- **未确认点**：分片上传的 `part_number` 官方只写「分片序号」、示例值为 `1`，没有写明基数。
+  实现按 1 起始，与官方示例及四个独立实现（Rust / TypeScript / PHP / Python）一致；但网关
+  先校验令牌，假令牌探不出平台对 `0` 的反应，**未经平台实证**，首次真机 canary 必须确认；
+  `text_extra` 话题定位、`micro_app_id`、`publish_way`（立即/定时/私有）未接入。
+
+### 快手官方 API（`kuaishou_open_api`）
+
+- **准入**：开发者资质认证（企业/法人/管理员信息，平台审核）+ 应用审核 + 接口权限审核
+  （scope `user_video_publish`）。
+- **个人身份不能入驻（2026-11-29 读官方文档）**：[开发者入驻](https://open.kuaishou.com/platformDocs/newGuide/entry)
+  写明「根据图示完成企业信息、法人信息、管理员信息的填写」，「审核通过后即可进入管理中心创建应用」；
+  入驻页的主体类型单选为「企业 / 个体工商户 / 事业单位 / 党政机关 / 民办非企业 / 社会团体 /
+  律师执业机构 / 基金会 / 其它」（取自开放平台前端，2026-11-29），没有个人。页面上的「身份证」
+  是管理员的实名，不是个人主体。接口权限须在应用详情页单独申请并审核通过，否则用户授权时报
+  `INVALID_SCOPE`（[常见问题](https://open.kuaishou.com/platformDocs/other/commonProblem)）。
+- **与抖音不同**：`/openapi/photo/publish` 是服务端直接发布，不需要用户在 App 里再点一次
+  （[创建视频](https://open.kuaishou.com/platformDocs/openAbility/contentManagement/createAVideo)）。
+  所以有企业或个体工商户主体的话，快手是可以做到全自动发布的平台；个人不行。
+- 凭证：`{"app_id", "app_secret", "refresh_token"}`。
+- 令牌：`access_token` 48 小时；`refresh_token` **一次性**——每次刷新返回新的 refresh_token，
+  旧的立即作废。因此 `login` 把新旧两个令牌**一起**写回，并且**只有 `login` 会刷新**：
+  worker 与健康探测不持久化凭证变更，在那里刷新会让库里存的 refresh_token 当场失效。
+  需每 48 小时内执行一次 `POST /accounts/{id}/login`；逾期需重新完成用户授权。
+- 输入：单个本地视频；**封面必填**，`content.extra.kuaishou_cover` 指向 asset root 内的
+  jpg（<10MB）。标题与正文必填。
+- 上传：`start_upload` 返回 `upload_token` 与上传网关 `endpoint`，视频字节按官方设计走
+  **明文 `http://`** 上传网关（不是 https）。小于 10MB 直接上传，更大的文件按 ≤10MB 分片
+  （`fragment_id` 从 0 起），最后 `complete` 合并。`endpoint` 只接受裸主机名，拒绝
+  scheme / 端口 / IP 字面量 / 可被解析器读成数字的标签（`0x7f.1`、`127.1` 等）；
+  **不校验该主机名解析到哪里**。
+- 回执：`result == 1` 且带 `photo_id` 才算成功。`play_url` 在转码完成前为空，此时
+  成功但不写 `platform_url`。
+- `100100402` 一个码两种含义（用户被封禁 / 超过当日请求上限），按确定拒绝处理，不重试。
+- **未确认点**：发布后不调用 `photo/info` 轮询转码状态（需要额外 scope，且作品已存在）。
+
+### B 站 bilitool CLI（`bilitool`）
+
+- **性质**：第三方 CLI（`timerring/bilitool`，MIT），走 B 站**未公开的 member 接口**，
+  不是开放平台。接口随时可能变，随时可能触发风控。
+- 版本固定 `0.1.3`：之后的版本去掉了 `--copyright`，所有投稿都会被标为转载。
+- 隔离：每个 `account_id` 一个独立 venv（`BILITOOL_PROFILE_ROOT/account_<id>/venv`），
+  因为上游把登录态写死在自己的包目录内。cookie 是该 venv 内的磁盘敏感文件，不受
+  Fernet 加密保护，目录权限 `0700`、文件 `0600`。
+- 回执：**退出码不可信**（服务端拒绝的投稿也会退出 0）。成功只认 stderr 中的
+  `upload success!\tbvid:BV...` 回执行。
+- **平台拒绝可以识别**：上游只在投稿接口返回非 0 `code` 之后，才打一行
+  `[ERROR] - [<时间> bilitool] - <平台消息>`，随后正常退出。这一行 + 退出码 0 + 没有
+  Traceback = 投稿被拒绝、稿件未创建，适配器报**确定失败**（`outcome=rejected`，
+  不重试、可回退到下一个 Publisher）。其他没有 bvid 的情况（Traceback、超时、无输出）
+  仍是**结果未知**，不回退、不重试、转人工。
+  不自动重试的原因：worker 重试的是同一份内容，只会再被拒一次，耗尽预算还会把账号
+  健康降级。平台消息本身不落库（可能回显投稿元数据），只记长度。
+- **2026-11-28 实测：平台已停用该工具的投稿**。真实账号扫码登录、预上传、分片上传、
+  完成上传全部成功，最后投稿接口返回 `code 21590`「投稿工具已停用，…使用官方投稿
+  平台」，账号上没有产生稿件。这是平台策略，不是登录态、参数或网络问题；重试无效。
+  另外 B 站上传线路的 TLS 握手是间歇性故障：既会让启动时的线路探测崩溃（退出码 1，
+  在上传之前），也可能在上传中途崩溃（例如取 upload_id 那一步，带 Traceback、退出码 1）。
+  后者发生在已经开始写之后，所以适配器报**结果未知**而不是拒绝——这是对的，视频字节
+  可能已经部分上传。用 `content.extra.bilibili_cdn_line` 指定线路可跳过探测，但避免不了
+  上传中途的故障，也**无法绕过 21590**。因此同一条 canary 重跑两次得到不同结果是正常的：
+  `outcome=rejected` 是平台的最终答复，`outcome=unknown` 多半是线路故障，先核对再重发。
+- 不接入 `append`（分P）子命令：它以 `verify=False` 调用两个 `http://` member 接口并发送
+  `access_key`，会主动降低凭证的传输安全。
+- **官方 Open Platform 走不通（对个人）**。2026-11-29 读完全部官方文档（不需要登录：
+  `GET https://openhome.bilibili.com/arcopen/user/open-doc/view?id=4` 返回整棵文档树，每篇
+  叶子带 Markdown 原文地址）。「入驻」文档写明**「暂未开通个人开发者的申请入驻」**：必须先做
+  企业资质认证（营业执照 + 盖章公函），再创建应用，且应用地址的 ICP 备案主体须与入驻主体
+  一致。视频稿件投递的每个接口（预处理 / 分片上传 / 合片 / 封面 / 提交）都是
+  `Scope: ARC_BASE`「需要申请权限」+「需要用户授权」。所以**没有企业主体就拿不到
+  `client_id`，这条路径不可用，不实现适配器**。
+  合同本身已经清楚，留给将来有企业主体的人：网页授权
+  `account.bilibili.com/pc/account-pc/auth/oauth?client_id&gourl&state` → `code` →
+  `POST api.bilibili.com/x/account-oauth2/v1/token`（`refresh_token` 一次性，每次刷新轮换）；
+  签名 2.0 = 6 个 `x-bili-*` 头按字典序拼 `key:value\n`、去末尾换行、`app_secret` 做
+  HMAC-SHA256 放 `Authorization`；`video/init`（签名）换 `upload_token` →
+  `openupos.bilivideo.com/video/v2/part/upload`（只凭 `upload_token`，裸二进制，分片号从 1 起）
+  → `video/complete`（签名）→ `archive/add-by-utoken`（签名，返回 `resource_id` 即 BV 号）。
+  官方另有 `/mock/...` 沙盒，但同样要求应用已获对应 scope。
+- 结论：**个人账号目前没有可用的 B 站自动发布路径**。bilitool 被平台拒绝，官方 API 需要企业
+  资质。注册表里的 SAU 浏览器 fallback 同样是第三方投稿自动化，从未用真实账号验证过，
+  不能假定它不受同样的限制。要发 B 站请走创作中心网页手动投稿。
+
+**手动投稿包：`scripts/bili_pack.py`。** 内容已经定稿、只差投稿时，用一份 JSON 脚本一次生成
+`video.mp4`、`cover.jpg` 和 `投稿清单.md`（按投稿页顺序列出标题、分区、简介、标签和核对项），
+再由人打开创作中心逐项粘贴：
+
+```bash
+python scripts/bili_pack.py check --script my-pack.json   # 只校验，不写任何文件
+python scripts/bili_pack.py build  --script my-pack.json --out <输出目录>
+```
+
+- 视频是无声图文卡：1080×1920 竖屏，每页 5 秒，H.264 + 静音 AAC 音轨，没有背景音乐和配音。
+- 脚本字段：`title`、`desc`、`tags`、`cover_title`、`cover_sub`、`tid`、`slides`（每页
+  `kicker`、`title`、`lines`）。标题 ≥80 字、简介 ≥250 字、标签合计 ≥200 字或某行正文超出
+  一行宽度时**不生成任何文件**，退出码 1；脚本读不了或缺字段退出码 2。
+- 同一份脚本多次生成的文件逐字节相同（背景源固定了旋转速度和随机种子），适合放进
+  工单附件或复核留档。
+- 只依赖 ffmpeg（需含 libass、libx264、aac），不需要模型 key，不联网，**不上传任何东西**。
+- 字体：文字用 Noto Sans SC（fontconfig 解析）。换机器后如果画面里没有文字，先确认
+  `fc-match "Noto Sans SC"` 能命中。
+
+### 验收时的关键 SOP（canary 清单）
+
+0. 用脚本走前两步，它只做到「登录可用」为止，不发布，并且会把登录失败的**真实原因**
+   打印出来（`POST /accounts/{id}/login` 出于安全只回同一句通用提示）：
+
+   ```bash
+   # 凭证从标准输入读，不进 argv / shell 历史 / 进程列表
+   echo '{"app_id":"…","app_secret":"…","refresh_token":"…"}' \
+     | python scripts/canary_prepare.py prepare kuaishou --name ks-canary
+   python scripts/canary_prepare.py prepare bilibili --name bili-canary   # 不读凭证
+   ```
+
+   同名账号再次执行会复用并覆盖凭证；修好问题后用 `--account-id <id>` 只重新验证。
+1. 用专用测试账号，不碰运营账号；`ai-ops doctor` 确认对应 flag 已出现在
+   `safety.publication` 的 `enabled_capabilities` 中（开关打开时该项为 `warn`）。
+2. API 适配器：先完成平台准入与接口权限审核，写入凭证，执行一次
+   `POST /accounts/{id}/login`，确认 `health_check` 返回 `HEALTHY`。
+3. bilitool：在隔离 venv 中安装 0.1.3，可信终端登录并导入 cookie，确认 `health_check`。
+   venv 要按账号的**真实 `account_id`** 建，所以先建账号再装。
+4. 发一条 canary：到平台端人工确认作品存在、内容与标题一致；对照回执中的 post ID。
+   发布命令需要 `--yes`，并且走正式链路（素材 → 审批 → 分发 → job），风控与留痕照常：
+
+   ```bash
+   python scripts/canary_prepare.py publish kuaishou --account-id <id> --video data/canary.mp4 --yes
+   ```
+
+   - **养号期**：新账号 `NURTURE_DAYS`（默认 7）天内被风控延后，这是预期行为；专用测试账号
+     可以在自己的部署里把它调小。同一账号两次发布至少间隔 `PUBLISH_MIN_INTERVAL_SECONDS`（默认 4 小时）。
+   - **回退**：适配器在发出任何请求之前失败（封面缺失、素材不在 asset root 内等）时，worker
+     会接着用下一个 Publisher（SAU 浏览器路径）发同一条内容，job 一样显示成功。脚本会读出
+     job 的 `publisher_kind`，不是被测适配器时判为不通过；在 UI 上手动分发时要自己核对这个字段。
+5. 发第二条，在上传阶段断网，确认结果是「可重试、未发布」；再在发布请求阶段断网，
+   确认结果是「结果未知、不重试、转人工」，且平台端没有重复作品。
+6. 关闭 flag，确认同一账号回落到 SAU 路径且行为与此前一致。
+
+## 三-F、浏览器 RPA 视频 Publisher（个人账号路径，默认关闭）
+
+> **定位**：四个平台的官方发布接口都不对个人开放（见平台矩阵与 §三-E），个人账号只剩
+> 「在创作者后台网页里手动投稿」这一条合规路径。`BrowserVideoPublisher` 用真实 Chrome
+> 驱动这个后台：填表、点平台自己的提交按钮。它不伪装客户端、不改指纹、不绕平台风控；
+> 平台一旦拦截（例如 B 站对第三方投稿工具的 `21590`），按平台给的结果如实返回。
+>
+> **状态**：B 站已真机跑通（2026-11-30，稿件 `BV18f12zEE2Q`）；抖音 / 小红书 / 视频号
+> 已配置流程与选择器候选，但**选择器未经真机校准**。
+> `BROWSER_VIDEO_PUBLISHER_ENABLED=false` 默认关闭，开启后 priority=5，排在 SAU 路径之前。
+
+### 1. 登录：一次扫码，之后复用 profile
+
+```bash
+# 二维码截图写到 Windows 可打开的目录，扫完自动删除；会话留在 data/browser_profiles/
+# --timeout 0 = 一直等到扫码，二维码每 45 秒刷新一张；过期会自动点“点击刷新”
+python scripts/browser_login.py bilibili --profile main --timeout 0
+# 也可以直接开可见窗口（WSLg），人在窗口里扫码或用密码登录：
+python scripts/browser_login.py bilibili --profile main --timeout 0 --headed
+# 账号 id 命名（与 publisher 的目录推导一致）：
+python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
+```
+
+- 目录：`data/browser_profiles/<platform>_<profile>/`；已加入 `.gitignore`，里面就是登录态，
+  等同敏感文件。创建时权限 `0700`，不要复制、提交或打包。
+- publisher 侧凭证：`{"profile": "main"}`（或任意合法目录名）；不传则用 `acc_<account_id>`。
+  凭证里**不存** cookie——cookie 只在 profile 目录里。
+- `POST /accounts/{id}/login` 调 `publisher.login()`，它只验证 profile 还有效，**不会**开二维码；
+  二维码永远由人在可信终端跑上面的脚本。会话失效时 API 返回「登录态已失效」。
+- 会话目录不存在或上传页被踢回登录页时，`publish` 返回 `effect_applied=False, retryable=True`
+  的失败——**没有发出任何写请求**，worker 可以回退到该账号的下一个 Publisher（SAU）；这不是
+  「结果未知」，不会把账号健康降级。
+
+**登录页实测（2026-11-29，本机 headless 真 Chrome，未登录状态）**：
+
+| 平台 | 二维码位置 | 仍处于未登录的判据 | 状态 |
+|---|---|---|---|
+| B站 | passport 页 `.login-scan__qrcode` | 该元素可见 | 已实测 |
+| 抖音 | `#douyin_login_comp_scan_code_qrcode img` | `#douyin_login_comp_scan_title`（“扫码登录”）可见 | 已实测 |
+| 视频号 | `open.weixin.qq.com/connect/qrconnect` iframe 内 `img.qrcode` | `iframe[src*="qrconnect"]` 存在 | 已实测 |
+| 小红书 | 创作平台登录页**只有短信登录**；`www.xiaohongshu.com` 在当前离线环境直接返回 `300012 当前网络存在风险` | `text=短信登录` | **此网络不可用**：不绕过风控，需换被平台接受的网络/账号；短信登录需要人工收码，脚本不支持 |
+| 快手 | 未定位（`cp.kuaishou.com/profile` 当前是营销页） | — | 未验证；不在视频 publisher 的 SITES 里 |
+
+登录完成判据用「未登录标记消失」而不是 URL 子串：抖音登录页就在站点根路径，URL 里没有
+`login`，用 URL 判断会误报「已登录」。
+
+### 2. 发布流程（所有平台共用）
+
+`goto(upload_url)` → 登录墙检查 → 设视频文件 → 等标题框（最长 180 s，等浏览器读完视频）
+→ 填标题/简介 → 逐个填标签并回车 → 选分区（`content.extra.tid_name` / `category`）
+→ 选创作声明（`content.extra.declaration`）→ 上传封面（`content.extra.cover`）
+→ 在 `expect_response` 里点提交 → 从提交响应取 post id。
+
+**B 站实测补充（2026-11-30，真实账号，真 Chrome）**：
+
+- 提交按钮是 `<span class="submit-add">立即投稿</span>`，不是 `<button>`；投稿接口是
+  `/x/vu/web/add/v3`（回执路径按 `/x/vu/web/add` 子串匹配）。
+- **封面必填**：没有封面时点「立即投稿」不会发出任何提交请求（控制台只留一句
+  `提交稿件检测失败 undefined`）。因此发布器在点击前检查 `steps["cover"]`，缺封面直接返回
+  「确定失败、可重试」，不会变成「结果未知」。封面流程：`.cover-module .cover-empty` →
+  「拖拽图片或点击上传」→ 隐藏的 image input → `完成` → 弹窗「确认同步」→ 再点一次 `完成`；
+  只有 `.cover-module .cover-img` 出现才算成功。
+- **创作声明必填**，只在 `content.extra["declaration"]` 指明原文时才选（canary 用
+  「内容无需标注」）；发布器不猜内容类型。
+- 分区新界面只列**一级分区**（如 `科技数码`），没有 `野生技术协会` 这类二级项。可给
+  `content.extra["category_parent"]` 先点一级；二级名不存在时 `steps["category"]` 记录
+  `科技数码（无二级 野生技术协会）`，以一级分区提交。
+- 候选命令：`.select-controller`；选项 `div.drop-list-v2-item`；创作声明选项 `li.bcc-option`。
+- 真发结果：同一条 canary 于 2026-11-30 提交成功，稿件 `BV18f12zEE2Q`（审核中），
+  创作中心「全部稿件 14 / 进行中 1」。
+
+- **成功只认平台自己的提交响应**：B 站 `data.bvid`、抖音 `aweme_id`、小红书 `data.note_id`
+  或 `data.id`、视频号 `data.objectId`。toast、跳转、「没报错」都不算。
+- **点了提交但没拿到回执** → `outcome_uncertain=True, retryable=False`，worker 不 fallback、
+  不自动重试，先到平台后台核对。**提交按钮一直不可点**（例如分区没选、视频还在读）→
+  请求从未发出，按确定失败、可重试返回，`steps` 里记录卡在哪一步。
+- 一次只发一个本地视频（`content.videos` 长度必须为 1，≤8 GiB）；多视频/图文会被拒绝，
+  不会打开浏览器。
+- 两个平台差异：抖音上传后自动跳到发布页（标题框出现即视为表单就绪）；小红书需要先在
+  「上传视频」页签；“分区”只有 B 站有。
+
+### 3. 契约测试与真机验收（新平台必走）
+
+```bash
+# 1) 单元契约（不启动浏览器）
+.venv/bin/python -m pytest tests/test_browser_video.py -q
+
+# 2) 真机探测：打印每个候选选择器命中数，导出 page.html / page.png
+python scripts/browser_probe.py bilibili --profile main
+python scripts/browser_probe.py xiaohongshu --profile main --url "https://creator.xiaohongshu.com/publish/publish?source=official"
+
+# 3) 只填表、不提交，截图给人看（B 站要带封面、创作声明和一级分区）
+python scripts/browser_canary.py bilibili --pack "/mnt/c/.../B站-自动投稿为什么失效" \
+  --declaration "内容无需标注" --category-parent "科技数码"
+
+# 4) 看过截图后再真发（公开、不可撤销）
+python scripts/browser_canary.py bilibili --pack "..." \
+  --declaration "内容无需标注" --category-parent "科技数码" --submit
+```
+
+验收判据：
+
+- [ ] `browser_probe.py` 里 video/title/desc/tag/submit 至少各有一个候选命中，且提交按钮是
+      平台真正的投稿按钮（不是“保存草稿”“预览”）；
+- [ ] `prepare` 模式截图里标题、简介、标签、分区、创作声明与素材包一致，封面已出现在封面槽；
+- [ ] `--submit` 返回 `platform_post_id`，用该 id 打开 `platform_url` 能看到这条作品；
+- [ ] 删掉 profile 再跑一次，得到「登录会话不存在」的确定失败，且浏览器没有启动；
+- [ ] 平台出现风险提示/验证码时立即停手，把截图和返回结果记录下来，不当成成功。
+
+### 4. 风险边界（必须写进运维预期）
+
+- 平台可能把「工具发起的投稿」本身当作违规（B 站 2026-11-28 的 `21590` 就是这么拒的）。
+  这台机器不做规避：不改 UA、不注入指纹、不模拟人工随机轨迹以外的绕过。
+- 同一账号发布间隔仍受 `PUBLISH_MIN_INTERVAL_SECONDS` 限制；建议一平台一次 canary，
+  确认成功后再接第二条。
+- profile 目录是账号资产：丢失只需重新扫码；泄露等于账号会话泄露，按敏感文件处理。
 
 ## 四、二维码递交（首次登录 / cookie 失效）
 
