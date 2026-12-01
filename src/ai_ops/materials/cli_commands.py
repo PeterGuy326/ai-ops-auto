@@ -12,7 +12,7 @@ from typing import Any
 
 import typer
 
-from . import credentials
+from . import credentials, library
 from .baidu_pan import (
     BaiduPanAuthError,
     BaiduPanClient,
@@ -86,8 +86,21 @@ def _layout(settings) -> Layout:
     return Layout(pan_root=root, local_root=materials_dir)
 
 
+STATE_FILE = "state.json"
+
+
 def _state_dir(settings) -> Path:
     return _layout(settings).local_root / ".state"
+
+
+def _load_state(settings) -> MaterialState:
+    """**唯一**的状态读取入口。
+
+    以前 sync / status / vlog 各自拼 `.state/state.json` 或 `.state/records.json`，
+    一旦有不一致，vlog 就会读到空库、剪出零素材还不报错。
+    """
+
+    return MaterialState.load(_state_dir(settings) / STATE_FILE)
 
 
 def _source_dirs(settings) -> list[str]:
@@ -201,7 +214,7 @@ def cmd_status(as_json: bool = typer.Option(False, "--json", help="输出 JSON")
 
     settings = _settings()
     state_dir = _state_dir(settings)
-    state = MaterialState.load(state_dir / "state.json")
+    state = MaterialState.load(state_dir / STATE_FILE)
     reviewed = bool(getattr(settings, "baidu_pan_app_reviewed", False))
     quota = select_quota(reviewed=reviewed)
     payload = {
@@ -306,7 +319,7 @@ def cmd_sync(
 
     client = _client(settings, need_uid=not dry_run)
     materials_dir = Path(_env_or(getattr(settings, "data_dir", "./data"), "./data")) / "materials"
-    state = MaterialState.load(materials_dir / ".state" / "state.json")
+    state = MaterialState.load(materials_dir / ".state" / STATE_FILE)
     config = SyncConfig(source_dirs=source_dirs, materials_dir=materials_dir)
 
     if dry_run:
@@ -351,3 +364,105 @@ def cmd_sync(
             typer.echo(f"  ✓ {path}")
     if report.failed and report.added == 0:
         raise typer.Exit(1)
+
+
+@materials_app.command("volumes")
+def cmd_volumes(
+    days: int | None = typer.Option(None, "--days", help="只看最近 N 天"),
+    exif_only: bool = typer.Option(
+        False, "--exif-only", help="只要真拍摄时间，排除按上传时间兜底的"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    """按**拍摄日**把素材分成若干卷（不是按上传时间）。"""
+
+    settings = _settings()
+    state = _load_state(settings)
+    volumes = library.day_volumes(state, days=days, exif_only=exif_only)
+    if as_json:
+        _emit({"volumes": [v.as_dict() for v in volumes]}, True)
+        return
+    if not volumes:
+        typer.echo("没有可分组的素材（先跑 materials sync）")
+        return
+    for vol in volumes:
+        kinds = vol.as_dict()["kinds"]
+        note = f"，其中 {vol.fallback_count} 条按上传时间兜底" if vol.fallback_count else ""
+        typer.echo(
+            f"{vol.day.isoformat()}  {len(vol.clips):>3} 段  "
+            f"照片 {kinds['image']} / 视频 {kinds['video']}{note}"
+        )
+
+
+@materials_app.command("vlog")
+def cmd_vlog(
+    day: str | None = typer.Option(None, "--day", help="只剪这一天 YYYY-MM-DD；缺省剪最近一天"),
+    days: int | None = typer.Option(None, "--days", help="最近 N 天各出一支"),
+    photos_only: bool = typer.Option(False, "--photos-only", help="只剪照片"),
+    videos_only: bool = typer.Option(False, "--videos-only", help="只剪视频"),
+    limit: int | None = typer.Option(None, "--limit", help="每卷最多用多少段"),
+    title: bool = typer.Option(True, "--title/--no-title", help="是否把日期烧到画面上"),
+    keep_audio: bool = typer.Option(False, "--keep-audio", help="保留源视频声音"),
+    as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    """把一天的素材剪成一支竖屏 vlog，写到 workspace/。"""
+
+    import datetime as _dt
+
+    from . import library, vlog as vlog_mod
+
+    settings = _settings()
+    layout = _layout(settings)
+    state = _load_state(settings)
+
+    missing = library.missing_files(state)
+    if missing:
+        typer.echo(f"注意：{len(missing)} 条记录的本地文件不见了，会自动跳过", err=True)
+
+    on = None
+    if day:
+        try:
+            on = _dt.date.fromisoformat(day)
+        except ValueError:
+            raise _failexit(f"日期格式不对：{day}（要 YYYY-MM-DD）")
+
+    volumes = library.day_volumes(state, on=on, days=days if not on else None, limit_per_day=limit)
+    if on is None and not days:
+        volumes = volumes[-1:]
+    if not volumes:
+        raise _failexit("这一天没有素材（先 materials sync，或换 --day）")
+
+    results = []
+    for vol in volumes:
+        clips = [
+            c
+            for c in vol.clips
+            if not (photos_only and c.kind != "image") and not (videos_only and c.kind != "video")
+        ]
+        if not clips:
+            typer.echo(f"{vol.day}: 过滤后没有可用素材，跳过", err=True)
+            continue
+        label = vol.day.isoformat()
+        try:
+            result = vlog_mod.build_vlog(
+                clips,
+                label,
+                workspace=layout.workspace,
+                spec=vlog_mod.VlogSpec(keep_audio=keep_audio, title=label if title else None),
+            )
+        except Exception as exc:  # noqa: BLE001 - 单日失败不带走其他天
+            typer.echo(f"{label}: 剪辑失败 - {exc}", err=True)
+            continue
+        results.append(result)
+        if not as_json:
+            typer.echo(
+                f"{label}: {result.segments} 段 → {result.output_path}"
+                + (f"（跳过 {len(result.skipped)}）" if result.skipped else "")
+            )
+            for note in result.skipped:
+                typer.echo(f"   ✗ {note}", err=True)
+
+    if as_json:
+        _emit({"vlogs": [r.as_dict() for r in results]}, True)
+    if not results:
+        raise SystemExit(1)

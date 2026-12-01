@@ -286,6 +286,12 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 src/ai_ops/materials/
 ├── baidu_pan.py     # HTTP 层：设备码授权、imagelist/videolist/recentlist、dlink、断点下载、create_folder
 ├── layout.py        # 「干净空间」布局：网盘 /ai-ops-auto 六目录 + 本地三层
+<<<<<<< HEAD
+├── probe.py         # 本地探测：EXIF 拍摄时间（纯 Python）、JPEG 宽高、ffmpeg 时长/分辨率
+├── library.py       # 按**拍摄日**分卷、缺失文件检测
+├── vlog.py          # 一天素材 → 竖屏 vlog（统一规格 → concat → ASS 标题）
+=======
+>>>>>>> origin/main
 ├── credentials.py   # refresh_token → data/materials/.state/baidu_pan.token.json（0600）
 ├── state.py         # fs_id 去重集合 + 每条素材记录 + 频控窗口（原子落盘）
 ├── sync.py          # 一次同步的编排：目录隔离、频控即停、大小校验、断点续传
@@ -298,7 +304,9 @@ src/ai_ops/materials/
 | `ai-ops materials init-dirs [--local-only]` | 建 `/ai-ops-auto/{inbox/{photos,videos},workspace,archive}` + 本地三层 | 0 / 2 |
 | `ai-ops materials status [--json]` | 已同步条数、是否在频控窗口、配额档位、同步目录 | 0 |
 | `ai-ops materials list [--path P] [--json]` | **只列不下载**，用来验证目录授权通没通 | 0；20011 → 2；频控 → 3 |
-| `ai-ops materials sync [--dry-run] [--json]` | 拉增量 → 下载到 `data/materials/` → 登记 | 0；全失败 → 1；频控 → 0 且报告 `stopped_early` |
+| `ai-ops materials sync [--dry-run] [--json]` | 拉增量 → 下载到 `data/materials/` → 登记 → 探测拍摄时间 | 0；全失败 → 1；频控 → 0 且报告 `stopped_early` |
+| `ai-ops materials volumes [--days N] [--exif-only]` | 按拍摄日分卷 | 0 |
+| `ai-ops materials vlog --day YYYY-MM-DD` | 剪一卷成竖屏 vlog → `workspace/` | 0；该日无素材 → 2 |
 
 落盘布局：
 
@@ -310,6 +318,51 @@ data/materials/
 ├── _staging/000000000012.part             # 下载中（断点续传）
 └── _quarantine/000000000013.part          # 大小对不上，人工看
 ```
+
+## 10.5 素材库 → vlog（拍摄时间才是分组依据）
+
+**核心事实**：网盘返回的 `server_ctime` 是**上传时间**，不是拍摄时间。
+手机备份经常晚上一次性同步一整天的照片，按上传时间分组会把一个星期的素材
+全挤进同一卷。所以下载完必须本地再探测一次。
+
+### 探测（`materials/probe.py`）
+
+| 素材 | 拍摄时间来源 | 宽高来源 | 拿不到时 |
+|---|---|---|---|
+| 照片 | 纯 Python 读 JPEG APP1/Exif：DateTimeOriginal → DateTime | JPEG `SOFn` 段 | `taken_at_source=mtime`（明确标注是兜底） |
+| 视频 | `ffmpeg -i` 的 `creation_time` | `ffmpeg -i` 的 `Stream ... WxH` | 同上 |
+
+**这台机器没有 ffprobe**（静态 ffmpeg 构建不带），所以用 `ffmpeg -i` 读 stderr 里的元信息。
+**也没有 drawtext**（没编 libfreetype），所以标题走 **ASS 字幕 + libass**，不是滤镜画字。
+
+记录里同时保留 `taken_at`（真拍摄）和 `uploaded_at`（网上传时间），
+`taken_at_source` 写明来源：`exif` / `ffmpeg` / `mtime` / `none`。**绝不用上传时间冒充拍摄时间。**
+
+### 选片与成片
+
+```bash
+ai-ops materials volumes                 # 按拍摄日列出每一卷（多少人多少视频）
+ai-ops materials volumes --exif-only     # 只要真拍摄时间，排除兜底的
+ai-ops materials vlog --day 2024-05-01   # 剪这一卷
+ai-ops materials vlog --days 7                   # 最近 7 天各出一支
+ai-ops materials vlog --day X --photos-only --limit 12
+```
+
+成片：竖屏 1080x1920 / 30fps / H.264，写到 `data/materials/workspace/vlog-<日期>.mp4`。
+
+剪辑规则（`materials/vlog.py`）：
+
+1. **照片也上片**：`-loop 1 -t 2.5`；视频 `-t 6`（都是 `VlogSpec` 可调）。
+2. **每段先统一规格**再 concat：`scale=...:force_original_aspect_ratio=decrease` +
+   `pad` 补黑边——**拉伸不变形**是硬要求，横屏素材进竖屏成片补黑边。
+3. **单段失败只跳过这一段**，整支片子照样出；全失败才报错。
+4. 中间产物在 `workspace/.work-<day>/`，结束时清理。
+5. 成片只写 `workspace/`，网盘同步永远不碰这里。
+
+### 实跑结果（本机 ffmpeg 7.0.2 静态构建，2026-12-01）
+
+素材：3 张照片（含 1 张真 EXIF 竖拍）+ 1 段 8 秒视频，全部「同一天不同时刻拍摄」。
+`vlog --day 2024-05-01` → **1080x1920、13.6 秒、4 段**，横屏源补黑边、日期标题烧在画面上 4 秒。
 
 ## 11. 待办 / 待实测
 
