@@ -90,15 +90,14 @@ def pan_server(monkeypatch):
 
     # 把开放平台域名重定向到本地桩：生产还是 https，只是测试里换 host。
     mappings = {
-        "DEVICE_CODE_URL": "openapi.baidu.com/oauth/2.0/device/code",
-        "TOKEN_URL": "openapi.baidu.com/oauth/2.0/token",
+        "AUTHORIZE_URL": "pan.baidu.com/union/oauth/authorize",
+        "OAUTH_GET_URL": "pan.baidu.com/xpan/oauth/get",
         "FILE_URL": "pan.baidu.com/rest/2.0/xpan/file",
         "MULTIMEDIA_URL": "pan.baidu.com/rest/2.0/xpan/multimedia",
     }
     for name, path in mappings.items():
-        prefix = "dev" if path.startswith("openapi") else "pan"
         rest = path.split("/", 1)[1]
-        monkeypatch.setattr(baidu_pan, name, f"{base}/{prefix}/{rest}")
+        monkeypatch.setattr(baidu_pan, name, f"{base}/pan/{rest}")
     yield base
     server.shutdown()
     server.server_close()
@@ -108,36 +107,50 @@ def _json(payload, status=200):
     return status, {"Content-Type": "application/json"}, json.dumps(payload).encode()
 
 
-def test_device_auth_flow_through_real_http(pan_server):
-    def device_code(req, query):
+def test_directory_auth_flow_through_real_http(pan_server):
+    """真 httpx 跑目录授权：build URL → code2token → authorized_paths 落盘。"""
+
+    def oauth_get(req, query):
         assert req.headers.get("User-Agent") == BAIDU_UA
-        assert query["scope"] == "basic,netdisk"
-        return _json(
-            {
-                "device_code": "D1",
-                "user_code": "U1",
-                "verification_url": "https://example/device",
-                "qrcode_url": "q",
-                "expires_in": 300,
-                "interval": 5,
-            }
-        )
+        if query["method"] == "token":
+            assert query["code"] == "CODE123"
+            return _json(
+                {
+                    "errno": 0,
+                    "access_token": "AT",
+                    "refresh_token": "RT",
+                    "expires_in": 2592000,
+                    "scope": "basic netdisk",
+                    "authorized_paths": ["/apps/自媒体素材助手", "/ai-ops-auto"],
+                }
+            )
+        if query["method"] == "refresh_token":
+            return _json(
+                {
+                    "errno": 0,
+                    "access_token": "AT2",
+                    "refresh_token": "RT2",
+                    "expires_in": 2592000,
+                    "authorized_paths": ["/ai-ops-auto"],
+                }
+            )
+        return _json({"errno": 1})
 
-    def token(req, query):
-        assert query["grant_type"] == "device_token"
-        return _json({"access_token": "AT", "refresh_token": "RT", "expires_in": 2592000})
-
-    FakePanServer.routes = {
-        "/dev/oauth/2.0/device/code": device_code,
-        "/dev/oauth/2.0/token": token,
-    }
+    FakePanServer.routes = {"/pan/xpan/oauth/get": oauth_get}
 
     client = BaiduPanClient(
         app_key="AK", secret_key="SK", transport=lambda u, h, t: baidu_pan._httpx_transport(u, h, 5)
     )
-    device = client.request_device_code()
-    tokens = client.poll_token(device, expires_in=10)
+    url = client.build_authorize_url()
+    assert "show_dir=1" in url
+
+    tokens = client.exchange_code("CODE123")
     assert tokens.refresh_token == "RT"
+    assert tokens.authorized_paths == ["/apps/自媒体素材助手", "/ai-ops-auto"]
+
+    refreshed = client.refresh("RT")
+    assert refreshed.refresh_token == "RT2"  # 单次有效，必须换新
+    assert refreshed.authorized_paths == ["/ai-ops-auto"]
 
 
 def test_list_with_denied_directory_then_sync_resume_and_302(pan_server, tmp_path: Path):
@@ -294,8 +307,14 @@ def test_cli_sync_end_to_end(pan_server, tmp_path: Path, monkeypatch):
             else {"errno": 0, "dlink": f"{pan_server}/dl/c.jpg?sign=1"}
         ),
         "/dl/c.jpg": lambda req, q: (200, {"Content-Type": "image/jpeg"}, b"abc"),
-        "/dev/oauth/2.0/token": lambda req, q: _json(
-            {"access_token": "AT", "refresh_token": "RT", "expires_in": 100}
+        "/pan/xpan/oauth/get": lambda req, q: _json(
+            {
+                "errno": 0,
+                "access_token": "AT",
+                "refresh_token": "RT",
+                "expires_in": 100,
+                "authorized_paths": ["/ai-ops-auto"],
+            }
         ),
     }
 
@@ -309,7 +328,10 @@ def test_cli_sync_end_to_end(pan_server, tmp_path: Path, monkeypatch):
         baidu_pan_app_reviewed = False
 
     monkeypatch.setattr(cli_commands, "_settings", lambda: _Settings())
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
 
     from typer.testing import CliRunner
 
@@ -322,5 +344,5 @@ def test_cli_sync_end_to_end(pan_server, tmp_path: Path, monkeypatch):
     assert (
         tmp_path / "materials" / "inbox" / "2023-11" / f"{21:010d}" / "c.jpg"
     ).read_bytes() == b"abc"
-    # 刷新后 refresh_token 立刻回写（生产是 10 年一遇，丢了要重新授权）
+    # 刷新后 refresh_token 立刻回写（单次有效，丢了要重新授权）
     assert credentials.load_refresh_token(tmp_path / "materials" / ".state") == "RT"

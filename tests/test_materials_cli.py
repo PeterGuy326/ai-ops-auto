@@ -72,7 +72,10 @@ def test_sync_without_authorization_says_run_auth(patched_settings):
 
 def test_sync_without_uid_explains_user_id_requirement(patched_settings, monkeypatch, tmp_path):
     patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
 
     class FakeClient:
         def __init__(self, **kw):
@@ -91,7 +94,10 @@ def test_sync_without_uid_explains_user_id_requirement(patched_settings, monkeyp
 
 def test_status_reports_quota_tier_and_auth(patched_settings, tmp_path):
     patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM,/Pictures")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
     result = runner.invoke(cli.app, ["materials", "status", "--json"])
     assert result.exit_code == 0
     payload = json.loads(result.output)
@@ -124,7 +130,10 @@ def test_list_exits_2_and_hints_directory_authorization_on_20011(
     patched_settings, monkeypatch, tmp_path
 ):
     patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
 
     def behaviour(path, kind):
         raise BaiduPanError(20011, "path not allowed")
@@ -138,7 +147,10 @@ def test_list_exits_2_and_hints_directory_authorization_on_20011(
 
 def test_list_exits_3_on_rate_limit(patched_settings, monkeypatch, tmp_path):
     patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
 
     def behaviour(path, kind):
         raise RateLimited(20012, "too many")
@@ -150,7 +162,10 @@ def test_list_exits_3_on_rate_limit(patched_settings, monkeypatch, tmp_path):
 
 def test_list_ok_prints_totals(patched_settings, monkeypatch, tmp_path):
     patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
 
     def behaviour(path, kind):
         if kind == "videos":
@@ -166,7 +181,10 @@ def test_list_ok_prints_totals(patched_settings, monkeypatch, tmp_path):
 
 def test_sync_dry_run_does_not_download(patched_settings, monkeypatch, tmp_path):
     patched_settings(app_key="AK", secret_key="SK", source_dirs="/ai-ops-auto/inbox/photos")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
     calls: list[str] = []
 
     def behaviour(path, kind):
@@ -192,7 +210,10 @@ def test_sync_without_explicit_source_dirs_uses_layout_default(
     """没配 BAIDU_PAN_SOURCE_DIRS 时用布局默认的 inbox 子目录，而不是「不跑」。"""
 
     patched_settings(app_key="AK", secret_key="SK", source_dirs="")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
     seen: list[str] = []
 
     def behaviour(path, kind):
@@ -231,7 +252,10 @@ def test_init_dirs_creates_pan_tree_top_down(patched_settings, monkeypatch, tmp_
     """create 要求父目录已存在，所以必须自顶向下、且重复执行不报错。"""
 
     patched_settings(app_key="AK", secret_key="SK")
-    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    credentials.save_tokens(
+        tmp_path / "materials" / ".state",
+        credentials.StoredTokens(refresh_token="RT", authorized_paths=["/ai-ops-auto"]),
+    )
     order: list[str] = []
     existing = {"/ai-ops-auto/inbox/photos"}  # 模拟上次已经建过的
 
@@ -417,3 +441,54 @@ def test_vlog_rejects_bad_date(patched_settings, tmp_path):
     result = runner.invoke(cli.app, ["materials", "vlog", "--day", "5/1"])
     assert result.exit_code == 2
     assert "YYYY-MM-DD" in result.output
+
+
+def test_old_device_code_token_is_rejected(patched_settings, tmp_path):
+    """没有 authorized_paths 的旧 token 读不到 /ai-ops-auto，必须明确拒绝。"""
+
+    patched_settings(app_key="AK", secret_key="SK", source_dirs="/ai-ops-auto/inbox/photos")
+    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    result = runner.invoke(cli.app, ["materials", "list"])
+    assert result.exit_code == 2
+    assert "authorized_paths" in result.output
+    assert "ai-ops materials auth" in result.output
+
+
+def test_auth_prints_authorize_url_with_show_dir(patched_settings):
+    patched_settings(app_key="AK", secret_key="SK")
+    result = runner.invoke(cli.app, ["materials", "auth", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert "show_dir=1" in payload["authorize_url"]
+    assert payload["show_dir"] is True
+
+
+def test_auth_with_code_saves_authorized_paths(patched_settings, monkeypatch, tmp_path):
+    patched_settings(app_key="AK", secret_key="SK")
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        @staticmethod
+        def code_from_callback(text):
+            return text
+
+        def exchange_code(self, code, *, redirect_uri=""):
+            from ai_ops.materials.baidu_pan import Tokens
+
+            return Tokens(
+                access_token="AT",
+                refresh_token="RT-NEW",
+                expires_in=100,
+                authorized_paths=["/apps/自媒体素材助手", "/ai-ops-auto"],
+            )
+
+    monkeypatch.setattr(cli_commands, "BaiduPanClient", FakeClient)
+    result = runner.invoke(cli.app, ["materials", "auth", "--code", "CODE", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert "/ai-ops-auto" in payload["authorized_paths"]
+    stored = credentials.load_tokens(tmp_path / "materials" / ".state")
+    assert stored.refresh_token == "RT-NEW"
+    assert stored.authorized_paths == ["/apps/自媒体素材助手", "/ai-ops-auto"]

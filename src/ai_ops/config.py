@@ -565,6 +565,9 @@ class Settings(BaseSettings):
     baidu_pan_app_reviewed: bool = False
     # 网盘里的「干净空间」根目录；同步目录必须落在它下面（SyncConfig 会校验）。
     baidu_pan_material_root: str = "/ai-ops-auto"
+    # 目录授权回调地址。官方 FAQ：不能填 localhost/127.0.0.1，必须是公网地址；
+    # 留空则用平台默认回调地址（code 从浏览器地址栏手动贴回 CLI）。
+    baidu_pan_redirect_uri: str = ""
 
     # Manual Agent metrics reads run outside the database transaction.  Bound
     # them below a durable operation lease so cancellation/crash recovery can
