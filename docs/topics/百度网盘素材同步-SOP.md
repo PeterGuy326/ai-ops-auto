@@ -286,9 +286,12 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 src/ai_ops/materials/
 ├── baidu_pan.py     # HTTP 层：设备码授权、imagelist/videolist/recentlist、dlink、断点下载、create_folder
 ├── layout.py        # 「干净空间」布局：网盘 /ai-ops-auto 六目录 + 本地三层
+<<<<<<< HEAD
 ├── probe.py         # 本地探测：EXIF 拍摄时间（纯 Python）、JPEG 宽高、ffmpeg 时长/分辨率
 ├── library.py       # 按**拍摄日**分卷、缺失文件检测
 ├── vlog.py          # 一天素材 → 竖屏 vlog（统一规格 → concat → ASS 标题）
+=======
+>>>>>>> origin/main
 ├── credentials.py   # refresh_token → data/materials/.state/baidu_pan.token.json（0600）
 ├── state.py         # fs_id 去重集合 + 每条素材记录 + 频控窗口（原子落盘）
 ├── sync.py          # 一次同步的编排：目录隔离、频控即停、大小校验、断点续传
