@@ -259,7 +259,12 @@ class BaiduPanClient:
         return f"{AUTHORIZE_URL}?{urlencode(params)}"
 
     def exchange_code(self, code: str, *, redirect_uri: str = "") -> Tokens:
-        """用回调里的 code 换 token。code 一次有效、10 分钟过期（官方 FAQ）。"""
+        """用回调里的 code 换 token。code 一次有效、10 分钟过期（官方 FAQ）。
+
+        **redirect_uri 必须与发起授权时完全一致**（逐字匹配，含尾斜杠）。
+        三处必须一致：应用后台「安全设置」里配置的值、授权链接的 redirect_uri、
+        本方法的 redirect_uri。否则报 errno=20030。
+        """
 
         if not code:
             raise BaiduPanAuthError("empty authorization code")
@@ -267,6 +272,7 @@ class BaiduPanClient:
             "client_id": self.app_key,
             "client_secret": self.secret_key,
             "code": code,
+            "redirect_uri": redirect_uri,
         }
         if redirect_uri:
             payload["redirect_uri"] = redirect_uri
@@ -321,6 +327,11 @@ class BaiduPanClient:
                 raise BaiduPanAuthError("no code= parameter found")
             value = parsed[0]
         value = value.strip().strip("\"'")
+        # 用户常从地址栏直接复制 code 串，尾部 `=` 可能被 URL 编码成 `%3D`。
+        # parse_qs 分支已经解过码；这里对「纯 code」分支补一次 unquote。
+        from urllib.parse import unquote
+
+        value = unquote(value)
         if not value or any(ch.isspace() for ch in value):
             raise BaiduPanAuthError("could not extract authorization code")
         return value
