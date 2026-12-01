@@ -1,7 +1,9 @@
 import { Link, useLocation, useNavigate } from "react-router-dom"
-import { CalendarDays, ChevronDown, ClipboardCheck, FileClock, Files, House, Monitor, Settings, Users, Wrench } from "lucide-react"
+import { CalendarDays, ClipboardCheck, FileClock, Files, House, Monitor, Settings, Users, Wrench } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { api, type Topic } from "@/lib/api"
+
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger } from "@/components/ui/select"
 
 const navigation = [
   { path: "/workspace", label: "工作台", icon: House },
@@ -20,19 +22,32 @@ export function AppSidebar({ topics, project, close }: { topics: Topic[]; projec
   const plans = useQuery({queryKey:["project-plans",project?.id],queryFn:()=>api.projectPlans(project!.id),enabled:!!project})
   const pending = plans.data?.filter(p=>p.state==="approval_pending").length ?? 0
   const active = new URLSearchParams(search).has("review") ? "/reviews" : navigation.find(n => pathname.split("/")[1] === n.path.slice(1))?.path ?? "/tools"
+  function switchProject(target: string) {
+    if (target === "new") {
+      navigate("/settings")
+    } else if (target === "all") {
+      navigate(["/accounts", "/articles", "/jobs"].includes(pathname) ? pathname : "/articles")
+    } else {
+      const page = navigation.some(item => item.path === pathname) ? pathname : "/workspace"
+      navigate(page + "?topic=" + target)
+    }
+    close?.()
+  }
+
   return <>
     <Link className="wordmark" to={"/workspace" + (project ? "?topic="+project.id : "")} onClick={close}><span className="mark" aria-hidden="true"><i/><i/><i/></span>创作工作台</Link>
-    <label className="project-picker"><span className="monogram">{project?.name.slice(0,1) || "项"}</span><span className="project-name">{project?.name ?? "选择项目"}</span>
-      <ChevronDown className="picker-arrow"/><select aria-label="切换创作项目" value={project?.id ?? ""} onChange={e => {
-        const target = e.target.value
-        if (target === "all") {
-          navigate(["/accounts","/articles","/jobs"].includes(pathname) ? pathname : "/articles")
-          close?.()
-          return
-        }
-        navigate(target === "new" ? "/settings" : (navigation.some(n=>n.path===pathname) ? pathname : "/workspace")+"?topic="+target)
-        close?.()
-      }}><option disabled value="">选择创作项目</option>{topics.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}<option value="all">全部项目</option><option value="new">＋ 创建项目</option></select></label>
+    <Select value={project ? String(project.id) : ""} onValueChange={switchProject}>
+      <SelectTrigger className="project-picker" aria-label={"切换创作项目，" + (project?.name ?? "选择项目")}>
+        <span className="monogram" aria-hidden="true">{project?.name.slice(0, 1) || "项"}</span>
+        <span className="project-name">{project?.name ?? "选择项目"}</span>
+      </SelectTrigger>
+      <SelectContent align="start" className="project-options">
+        {topics.map(topic => <SelectItem key={topic.id} value={String(topic.id)}>{topic.name}</SelectItem>)}
+        {topics.length > 0 && <SelectSeparator/>}
+        <SelectItem value="all">全部项目</SelectItem>
+        <SelectItem value="new">＋ 创建项目</SelectItem>
+      </SelectContent>
+    </Select>
     <nav aria-label="主导航">{navigation.map(n=><Link key={n.path} className="nav-item" data-view={n.path.slice(1)} aria-current={active===n.path ? "page" : undefined} to={n.path+(project ? "?topic="+project.id : "")} onClick={close}><n.icon/>{n.label}{n.path==="/reviews" && pending>0 && <span className="count">{pending}</span>}</Link>)}</nav>
     <div className="local-status"><Monitor/><div>创作工作区<small>{project?.name ?? "项目管理"}</small></div></div>
   </>
