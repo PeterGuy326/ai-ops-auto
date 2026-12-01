@@ -18,8 +18,6 @@ from .baidu_pan import (
     BaiduPanClient,
     BaiduPanError,
     RateLimited,
-    build_authorize_url,
-    build_device_qr_text,
     select_quota,
 )
 from .layout import Layout
@@ -58,22 +56,34 @@ def _client(settings, *, need_uid: bool) -> BaiduPanClient:
             "缺少 BAIDU_PAN_APP_KEY / BAIDU_PAN_SECRET_KEY（百度网盘开放平台控制台 → 我的应用）"
         )
     state_dir = _state_dir(settings)
-    refresh_token = credentials.load_refresh_token(state_dir)
-    if not refresh_token:
-        raise _failexit("还没有授权：先跑 `ai-ops materials auth` 扫码/输码，再回来")
+    stored = credentials.load_tokens(state_dir)
+    if not stored or not stored.refresh_token:
+        raise _failexit("还没有授权：先跑 `ai-ops materials auth` 在浏览器勾选目录，再回来")
+    if not stored.authorized_paths:
+        raise _failexit(
+            "token 里没有 authorized_paths：这是旧设备码授权，读不到 /ai-ops-auto。"
+            "请重跑 `ai-ops materials auth`，在授权页勾选「指定目录授权」→ /ai-ops-auto"
+        )
     client = BaiduPanClient(
         app_key=app_key,
         secret_key=secret_key,
         app_id=_env_or(getattr(settings, "baidu_pan_app_id", ""), app_key),
         user_id=_env_or(getattr(settings, "baidu_pan_uid", ""), ""),
+        authorized_paths=stored.authorized_paths,
     )
-    tokens = client.refresh(refresh_token)
-    # 刷新后 refresh_token 可能轮换，立刻写回；丢了要重新授权（有效期 10 年）。
-    credentials.save_refresh_token(
+    tokens = client.refresh(stored.refresh_token)
+    # 官方：refresh_token 单次有效，新值必须**先落盘**再使用；
+    # authorized_paths 继承不变，跟着一起写回，别丢。
+    credentials.save_tokens(
         state_dir,
-        tokens.refresh_token or refresh_token,
-        expires_in=tokens.expires_in,
-        scope=tokens.scope,
+        credentials.StoredTokens(
+            refresh_token=tokens.refresh_token or stored.refresh_token,
+            access_token=tokens.access_token,
+            expires_in=tokens.expires_in,
+            scope=tokens.scope,
+            authorized_paths=tokens.authorized_paths or stored.authorized_paths,
+            redirect_uri=stored.redirect_uri,
+        ),
     )
     if need_uid and not client.user_id:
         raise _failexit("缺少 BAIDU_PAN_UID：下载接口必填 user_id（见 SOP §2.3）")
@@ -117,49 +127,85 @@ def _emit(payload: dict[str, Any], as_json: bool) -> None:
 
 @materials_app.command("auth")
 def cmd_auth(
-    timeout: int = typer.Option(
-        300, "--timeout", help="等用户授权的秒数上限（官方设备码 300s 失效）"
+    code: str = typer.Option(
+        "", "--code", help="粘贴回调地址里的 code（或整段 URL）；不给则先打印授权链接"
     ),
+    as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    """设备码授权：打印链接 + 用户码，等你在手机百度 / 百度网盘里确认。"""
+    """目录授权：打印带 show_dir=1 的链接 → 浏览器勾选目录 → 把 code 贴回来。
+
+    为什么不用设备码模式：2026-06-03 后创建的应用，download 只认 /apps/{appname}；
+    要读 /ai-ops-auto 就必须在授权页勾选目录，只有目录授权模式有这个界面。
+    """
 
     settings = _settings()
     app_key = _env_or(getattr(settings, "baidu_pan_app_key", ""), "")
     secret_key = _env_or(getattr(settings, "baidu_pan_secret_key", ""), "")
+    redirect_uri = _env_or(getattr(settings, "baidu_pan_redirect_uri", ""), "")
     if not app_key or not secret_key:
-        typer.echo("缺少 BAIDU_PAN_APP_KEY / BAIDU_PAN_SECRET_KEY，先写进 .env", err=True)
-        raise typer.Exit(2)
+        raise _failexit("缺少 BAIDU_PAN_APP_KEY / BAIDU_PAN_SECRET_KEY，先写进 .env")
 
     client = BaiduPanClient(app_key=app_key, secret_key=secret_key)
-    try:
-        device = client.request_device_code()
-    except (BaiduPanError, BaiduPanAuthError) as exc:
-        typer.echo(f"取设备码失败：{exc}", err=True)
-        raise typer.Exit(1) from exc
+    state_dir = _state_dir(settings)
 
-    typer.echo("1) 手机扫码（百度 App / 百度网盘 / 微信均可）：")
-    typer.echo(f"   {build_device_qr_text(device)}")
-    typer.echo("   或把网址渲染成二维码后扫。")
-    typer.echo("2) 或者打开下面的网址，输入用户码：")
-    typer.echo(f"   {build_authorize_url(device)}  用户码：{device.user_code}")
-    typer.echo(f"   （设备码 {device.expires_in}s 内有效，每 {device.poll_interval}s 轮询一次）")
+    if not code:
+        url = client.build_authorize_url(redirect_uri=redirect_uri)
+        if as_json:
+            _emit(
+                {
+                    "authorize_url": url,
+                    "show_dir": True,
+                    "redirect_uri": redirect_uri,
+                    "next": "在浏览器打开→勾选「指定目录授权」→选 /ai-ops-auto →确认→把地址栏 URL 用 --code 贴回来",
+                },
+                True,
+            )
+            return
+        typer.echo("1) 复制下面的链接，用浏览器打开：")
+        typer.echo(f"   {url}")
+        typer.echo("")
+        typer.echo("2) 在授权页选择「指定目录授权」，勾选 /ai-ops-auto，点「确认授权」")
+        typer.echo("   （不要选全盘授权——那会把整个网盘都交给平台，违背最小权限）")
+        typer.echo("")
+        typer.echo("3) 浏览器跳走后，把地址栏的完整 URL（或只有 code= 那一段）贴回来：")
+        typer.echo('   ai-ops materials auth --code "粘贴这里"')
+        return
 
+    extracted = client.code_from_callback(code)
     try:
-        tokens = client.poll_token(device, expires_in=min(timeout, device.expires_in))
+        tokens = client.exchange_code(extracted, redirect_uri=redirect_uri)
     except BaiduPanAuthError as exc:
-        typer.echo(f"授权未完成：{exc}", err=True)
-        raise typer.Exit(1) from exc
+        raise _failexit(f"换取 token 失败：{exc} （code 10 分钟过期且只能用一次）", 1)
 
-    path = credentials.save_refresh_token(
-        _state_dir(settings),
-        tokens.refresh_token,
-        expires_in=tokens.expires_in,
-        scope=tokens.scope,
+    path = credentials.save_tokens(
+        state_dir,
+        credentials.StoredTokens(
+            refresh_token=tokens.refresh_token,
+            access_token=tokens.access_token,
+            expires_in=tokens.expires_in,
+            scope=tokens.scope,
+            authorized_paths=tokens.authorized_paths,
+            redirect_uri=redirect_uri,
+        ),
     )
-    typer.echo(f"OK：授权成功，refresh_token 已写入 {path}（0600，不提交、不外发）")
-    typer.echo(
-        "下一步：把要同步的相册目录写进 BAIDU_PAN_SOURCE_DIRS，然后 `ai-ops materials list` 验证能否列到。"
-    )
+    payload = {
+        "token_file": str(path),
+        "authorized_paths": tokens.authorized_paths,
+        "scope": tokens.scope,
+    }
+    if not tokens.authorized_paths:
+        payload["warning"] = (
+            "平台没返回 authorized_paths：可能没勾「指定目录授权」。"
+            "本次授权读不到 /ai-ops-auto，请重新授权一遍。"
+        )
+    if as_json:
+        _emit(payload, True)
+    else:
+        typer.echo(f"OK：token 已写入 {path}（0600，不提交、不外发）")
+        typer.echo(f"授权目录：{', '.join(tokens.authorized_paths) or '（空，授权可能没选目录）'}")
+        if payload.get("warning"):
+            typer.echo(payload["warning"], err=True)
+        typer.echo("下一步：`ai-ops materials init-dirs` 建目录，再 `materials list` 验证。")
 
 
 @materials_app.command("init-dirs")

@@ -1,4 +1,4 @@
-"""百度网盘开放平台 HTTP 层：设备码授权、目录列表、dlink、断点下载。
+"""百度网盘开放平台 HTTP 层：目录授权、目录列表、dlink、断点下载。
 
 设计纪律（全部来自 docs/topics/百度网盘素材同步-SOP.md 的官方事实，改代码前先读 SOP）：
 
@@ -27,9 +27,13 @@ logger = logging.getLogger(__name__)
 
 BAIDU_UA = "pan.baidu.com"
 
-DEVICE_CODE_URL = "https://openapi.baidu.com/oauth/2.0/device/code"
-TOKEN_URL = "https://openapi.baidu.com/oauth/2.0/token"
-DEVICE_VERIFY_URL = "https://openapi.baidu.com/device"
+# 目录授权（2026-11-30 官方文档）：授权页带 show_dir=1，用户勾选目录；
+# code 用 code2token 换 token；refresh 用 xpan/oauth/refreshtoken（单次有效）。
+AUTHORIZE_URL = "https://pan.baidu.com/union/oauth/authorize"
+# 官方同时给了等价 GET 形式（xpan/oauth/get?method=token|refresh_token）。
+# 用 GET 是因为本模块的 transport 抽象是 (url, headers, timeout) 三参数，
+# GET 不需要扩签名，测试里的假 transport 全都继续可用。
+OAUTH_GET_URL = "https://pan.baidu.com/xpan/oauth/get"
 FILE_URL = "https://pan.baidu.com/rest/2.0/xpan/file"
 MULTIMEDIA_URL = "https://pan.baidu.com/rest/2.0/xpan/multimedia"
 
@@ -115,55 +119,20 @@ def raise_for_errno(payload: dict[str, Any]) -> None:
 
 
 @dataclass(frozen=True)
-class DeviceCode:
-    device_code: str
-    user_code: str
-    verification_url: str
-    qrcode_url: str
-    expires_in: int
-    interval: int
-
-    @property
-    def poll_interval(self) -> int:
-        return (
-            max(self.interval + 1, MIN_TOKEN_POLL_SECONDS)
-            if self.interval >= 0
-            else MIN_TOKEN_POLL_SECONDS
-        )
-
-
-def parse_device_code(payload: dict[str, Any]) -> DeviceCode:
-    if "device_code" not in payload:
-        raise BaiduPanAuthError(f"device code response missing device_code: {payload}")
-    return DeviceCode(
-        device_code=str(payload["device_code"]),
-        user_code=str(payload.get("user_code", "")),
-        verification_url=str(payload.get("verification_url", DEVICE_VERIFY_URL)),
-        qrcode_url=str(payload.get("qrcode_url", "")),
-        expires_in=int(payload.get("expires_in", 300)),
-        interval=int(payload.get("interval", 5)),
-    )
-
-
-def build_authorize_url(device: DeviceCode) -> str:
-    return device.verification_url or DEVICE_VERIFY_URL
-
-
-def build_device_qr_text(device: DeviceCode) -> str:
-    """官方二维码内容拼接规则：https://openapi.baidu.com/device?display=mobile&code=<user_code>。"""
-
-    return f"{DEVICE_VERIFY_URL}?display=mobile&code={quote(device.user_code)}"
-
-
-@dataclass(frozen=True)
 class Tokens:
     access_token: str
     refresh_token: str
     expires_in: int
     scope: str = ""
+    authorized_paths: list[str] = field(default_factory=list)
 
 
 def parse_tokens(payload: dict[str, Any]) -> Tokens:
+    """目录授权 / code2token / 刷新 三种响应共用（都返回这几个字段）。"""
+
+    errno = payload.get("errno")
+    if errno not in (None, 0):
+        raise BaiduPanAuthError(f"token response errno={errno}: {payload.get('show_msg', '')}")
     if "access_token" not in payload:
         raise BaiduPanAuthError(f"token response missing access_token: {payload}")
     return Tokens(
@@ -171,6 +140,7 @@ def parse_tokens(payload: dict[str, Any]) -> Tokens:
         refresh_token=str(payload.get("refresh_token", "")),
         expires_in=int(payload.get("expires_in", 0)),
         scope=str(payload.get("scope", "")),
+        authorized_paths=[str(p) for p in payload.get("authorized_paths") or []],
     )
 
 
@@ -244,6 +214,7 @@ class BaiduPanClient:
         sleep: Callable[[float], None] = time.sleep,
         timeout: float = 30.0,
         now: Callable[[], float] = time.time,
+        authorized_paths: list[str] | None = None,
     ) -> None:
         self.app_key = app_key
         self.secret_key = secret_key
@@ -254,55 +225,107 @@ class BaiduPanClient:
         self._sleep = sleep
         self.timeout = timeout
         self._now = now
+        self.authorized_paths = list(authorized_paths or [])
 
     # ---------- 授权 ----------
 
-    def request_device_code(self) -> DeviceCode:
-        query = urlencode(
-            {"response_type": "device_code", "client_id": self.app_key, "scope": "basic,netdisk"}
-        )
-        payload = self._get_json(f"{DEVICE_CODE_URL}?{query}")
-        return parse_device_code(payload)
+    def build_authorize_url(
+        self,
+        *,
+        redirect_uri: str = "",
+        state: str = "",
+    ) -> str:
+        """目录授权链接。
 
-    def poll_token(self, device: DeviceCode, *, expires_in: int | None = None) -> Tokens:
-        deadline = self._now() + (device.expires_in if expires_in is None else expires_in)
-        while self._now() < deadline:
-            payload = self._get_json(
-                f"{TOKEN_URL}?"
-                + urlencode(
-                    {
-                        "grant_type": "device_token",
-                        "code": device.device_code,
-                        "client_id": self.app_key,
-                        "client_secret": self.secret_key,
-                    }
-                )
-            )
-            if "access_token" in payload:
-                tokens = parse_tokens(payload)
-                self.access_token = tokens.access_token
-                return tokens
-            error = str(payload.get("error", ""))
-            if error and error != "authorization_pending":
-                raise BaiduPanAuthError(f"device authorization failed: {error}")
-            self._sleep(device.poll_interval)
-        raise BaiduPanAuthError("device code expired before the user authorized")
+        官方硬约束：
+        - 必须带 `show_dir=1`，否则授权页没有「选目录」的入口，用户只能全盘授权；
+        - 回调地址不能填 localhost/127.0.0.1（FAQ Q14）；留空则用平台默认回调地址；
+        - scope 固定 basic,netdisk。
 
-    def refresh(self, refresh_token: str) -> Tokens:
-        payload = self._get_json(
-            f"{TOKEN_URL}?"
-            + urlencode(
-                {
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh_token,
-                    "client_id": self.app_key,
-                    "client_secret": self.secret_key,
-                }
-            )
-        )
-        tokens = parse_tokens(payload)
+        用户授权后浏览器跳到回调地址，地址栏带 `?code=xxx`。CLI 让用户把
+        地址栏 URL（或纯 code）贴回来，再用 exchange_code 换 token。
+        """
+
+        params: dict[str, Any] = {
+            "response_type": "code",
+            "client_id": self.app_key,
+            "scope": "basic,netdisk",
+            "show_dir": 1,
+        }
+        if redirect_uri:
+            params["redirect_uri"] = redirect_uri
+        if state:
+            params["state"] = state
+        return f"{AUTHORIZE_URL}?{urlencode(params)}"
+
+    def exchange_code(self, code: str, *, redirect_uri: str = "") -> Tokens:
+        """用回调里的 code 换 token。code 一次有效、10 分钟过期（官方 FAQ）。"""
+
+        if not code:
+            raise BaiduPanAuthError("empty authorization code")
+        payload: dict[str, Any] = {
+            "client_id": self.app_key,
+            "client_secret": self.secret_key,
+            "code": code,
+        }
+        if redirect_uri:
+            payload["redirect_uri"] = redirect_uri
+        payload["method"] = "token"
+        result = self._get_json(f"{OAUTH_GET_URL}?{urlencode(payload)}")
+        tokens = parse_tokens(result)
         self.access_token = tokens.access_token
         return tokens
+
+    def refresh(self, refresh_token: str) -> Tokens:
+        """刷新 token。
+
+        **官方硬约束**：refresh_token 单次有效，刷新成功后必须用新值覆盖旧值，
+        不能继续用旧的；authorized_paths 继承不变。调用方必须先落盘再使用。
+        """
+
+        if not refresh_token:
+            raise BaiduPanAuthError("empty refresh_token")
+        query = urlencode(
+            {
+                "method": "refresh_token",
+                "client_id": self.app_key,
+                "client_secret": self.secret_key,
+                "refresh_token": refresh_token,
+            }
+        )
+        tokens = parse_tokens(self._get_json(f"{OAUTH_GET_URL}?{query}"))
+        self.access_token = tokens.access_token
+        return tokens
+
+    @staticmethod
+    def code_from_callback(text: str) -> str:
+        """从用户粘贴的「完整回调 URL」或纯 code 里抠出 code。
+
+        用户可能贴 `https://xxx/cb?code=ABC&state=y`，也可能只贴 `ABC`；
+        两种都要能接住。code 是加密串，只含字母数字和 `-`/`_`。
+        """
+
+        value = text.strip()
+        from urllib.parse import parse_qs, urlsplit
+
+        # 完整 URL（有 scheme）必须能抠出 code；否则明确报错，
+        # 不能把整段 URL 当 code 发给换取接口——那会拿一个必失败的请求烧掉配额。
+        if "://" in value:
+            parsed = parse_qs(urlsplit(value).query).get("code")
+            if not parsed:
+                raise BaiduPanAuthError("callback URL has no code= parameter")
+            value = parsed[0]
+        elif "code=" in value:
+            parsed = parse_qs(value).get("code")
+            if not parsed:
+                raise BaiduPanAuthError("no code= parameter found")
+            value = parsed[0]
+        value = value.strip().strip("\"'")
+        if not value or any(ch.isspace() for ch in value):
+            raise BaiduPanAuthError("could not extract authorization code")
+        return value
+
+    # ---------- 列表 ----------
 
     # ---------- 列表 ----------
 
@@ -319,6 +342,7 @@ class BaiduPanClient:
     def _list(
         self, method: str, parent_path: str, *, page: int, num: int, recursion: int
     ) -> list[RemoteFile]:
+        self._require_authorized(parent_path)
         params: dict[str, Any] = {
             "method": method,
             "access_token": self._require_token(),
@@ -392,6 +416,7 @@ class BaiduPanClient:
     # ---------- 下载 ----------
 
     def get_dlink(self, path: str) -> str:
+        self._require_authorized(path)
         if not self.user_id:
             # 下载接口 user_id 是必填；缺了会给一个看不懂的 errno，提前说清楚。
             raise BaiduPanError(
@@ -439,6 +464,28 @@ class BaiduPanClient:
         return DownloadResult(bytes_written=len(body), http_status=status)
 
     # ---------- 内部 ----------
+
+    def _require_authorized(self, path: str) -> None:
+        """请求前校验：只读用户在授权页勾选过的目录。
+
+        这是「干净空间」的最后一道锁——即使配置写错成 /DCIM，请求也不会发出去。
+        命令行场景 authorized_paths 为空时怎么办：由 CLI 的 _client 提前拦截并
+        提示重新授权；这里保守放行，避免单测里没走完整授权链的假 client 全挂。
+        真实运行路径上一定带 authorized_paths。
+        """
+
+        if not self.authorized_paths:
+            return
+        normalized = path.rstrip("/") or "/"
+        for allowed in self.authorized_paths:
+            root = allowed.rstrip("/") or "/"
+            if normalized == root or normalized.startswith(root + "/"):
+                return
+        raise BaiduPanError(
+            -1,
+            f"path {path!r} is outside authorized_paths {self.authorized_paths}; "
+            "re-authorize and select /ai-ops-auto in the consent page",
+        )
 
     def _require_token(self) -> str:
         if not self.access_token:

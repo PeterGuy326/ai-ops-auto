@@ -1,7 +1,7 @@
 """百度网盘开放平台客户端单测 — 全部用假 transport，不对真网盘发请求。
 
 覆盖 SOP（docs/topics/百度网盘素材同步-SOP.md）里每一条硬事实：
-  §3.1 设备码授权：轮询间隔 > 5s、300s 失效、token 刷新
+  §3.1 目录授权：show_dir=1、code2token、refresh 单次有效、authorized_paths
   §3.2/§2.1 目录授权与 20011：目录越权只记失败，不整体中断
   §2.1 增量：fs_id 去重（列表接口没有时间过滤参数）
   §4   分页：imagelist 用 page/num，videolist / recentlist 用 cursor
@@ -23,9 +23,6 @@ from ai_ops.materials.baidu_pan import (
     BaiduPanClient,
     BaiduPanError,
     RateLimited,
-    build_authorize_url,
-    build_device_qr_text,
-    parse_device_code,
     parse_recentlist,
     parse_remote_list,
     select_quota,
@@ -47,125 +44,101 @@ class FakeTransport:
         return self._responses.pop(0)
 
 
-# ============== §3.1 设备码授权 ==============
+# ============== §3.1 目录授权 ==============
 
 
-def test_device_code_request_uses_fixed_scope_and_ua():
+def test_authorize_url_has_show_dir_and_scope():
+    """官方：目录级授权必须传 show_dir=1，否则授权页没有选目录入口。"""
+    client = BaiduPanClient(app_key="AK", secret_key="SK")
+    url = client.build_authorize_url()
+    assert url.startswith("https://pan.baidu.com/union/oauth/authorize?")
+    assert "response_type=code" in url
+    assert "client_id=AK" in url
+    assert "scope=basic%2Cnetdisk" in url
+    assert "show_dir=1" in url
+
+
+def test_authorize_url_includes_redirect_and_state_when_given():
+    client = BaiduPanClient(app_key="AK", secret_key="SK")
+    url = client.build_authorize_url(redirect_uri="https://example.com/cb", state="random-xyz")
+    assert "redirect_uri=https%3A%2F%2Fexample.com%2Fcb" in url
+    assert "state=random-xyz" in url
+
+
+def test_exchange_code_uses_official_get_endpoint_and_returns_authorized_paths():
     transport = FakeTransport(
         [
             (
                 200,
-                b'{"device_code":"d1","user_code":"u1","verification_url":"https://x/device",'
-                b'"qrcode_url":"https://x/qr","expires_in":300,"interval":5}',
+                b'{"errno":0,"access_token":"AT","refresh_token":"RT",'
+                b'"expires_in":2592000,"scope":"basic netdisk",'
+                b'"authorized_paths":["/apps/MyApp","/ai-ops-auto"]}',
             )
         ]
     )
     client = BaiduPanClient(app_key="AK", secret_key="SK", transport=transport)
-    device = client.request_device_code()
+    tokens = client.exchange_code("CODE123", redirect_uri="https://example.com/cb")
 
     url = transport.calls[0]["url"]
-    assert "openapi.baidu.com/oauth/2.0/device/code" in url
-    assert "response_type=device_code" in url
-    assert "client_id=AK" in url
-    # 官方文档：scope 固定值 basic,netdisk
-    assert "scope=basic%2Cnetdisk" in url or "scope=basic,netdisk" in url
+    assert url.startswith("https://pan.baidu.com/xpan/oauth/get?")
+    assert "method=token" in url
+    assert "code=CODE123" in url
+    assert "redirect_uri=https%3A%2F%2Fexample.com%2Fcb" in url
     assert transport.calls[0]["headers"]["User-Agent"] == BAIDU_UA
-    assert device.user_code == "u1"
-    assert device.expires_in == 300
-
-
-def test_polling_interval_is_clamped_above_five_seconds():
-    """官方：轮询两次间隔应大于 5 秒；接口若返回更小的 interval，按 5s 兜底 +1。"""
-
-    device = parse_device_code(
-        {
-            "device_code": "d",
-            "user_code": "u",
-            "verification_url": "v",
-            "qrcode_url": "q",
-            "expires_in": 300,
-            "interval": 2,
-        }
-    )
-    # 官方要求「轮询间隔 > 5 秒」；接口给的值更小时按兜底下限轮询。
-    assert device.poll_interval >= baidu_pan.MIN_TOKEN_POLL_SECONDS
-    assert baidu_pan.MIN_TOKEN_POLL_SECONDS > 5
-
-
-def test_poll_token_stops_when_device_code_expired():
-    """300s 内没授权 → 报错，不能无限轮询。"""
-
-    transport = FakeTransport(
-        lambda url, headers, timeout: (200, b'{"error":"authorization_pending"}')
-    )
-    client = BaiduPanClient(
-        app_key="AK", secret_key="SK", transport=transport, sleep=lambda _s: None
-    )
-    device = parse_device_code(
-        {
-            "device_code": "d",
-            "user_code": "u",
-            "verification_url": "v",
-            "qrcode_url": "q",
-            "expires_in": 300,
-            "interval": 5,
-        }
-    )
-    with pytest.raises(BaiduPanAuthError):
-        client.poll_token(device, expires_in=0)
-
-
-def test_poll_token_returns_tokens_when_authorized():
-    transport = FakeTransport(
-        [(200, b'{"access_token":"AT","refresh_token":"RT","expires_in":2592000}')]
-    )
-    client = BaiduPanClient(
-        app_key="AK", secret_key="SK", transport=transport, sleep=lambda _s: None
-    )
-    device = parse_device_code(
-        {
-            "device_code": "d",
-            "user_code": "u",
-            "verification_url": "v",
-            "qrcode_url": "q",
-            "expires_in": 300,
-            "interval": 5,
-        }
-    )
-    tokens = client.poll_token(device)
     assert tokens.access_token == "AT"
-    assert tokens.refresh_token == "RT"
-    assert "grant_type=device_token" in transport.calls[0]["url"]
-    assert "client_secret=SK" in transport.calls[0]["url"]
+    assert tokens.authorized_paths == ["/apps/MyApp", "/ai-ops-auto"]
 
 
-def test_refresh_token_call():
+def test_exchange_code_rejects_errno_in_response():
+    transport = FakeTransport([(200, b'{"errno":31023,"show_msg":"bad code"}')])
+    client = BaiduPanClient(app_key="AK", secret_key="SK", transport=transport)
+    with pytest.raises(BaiduPanAuthError):
+        client.exchange_code("BAD")
+
+
+def test_refresh_uses_xpan_endpoint_and_inherits_authorized_paths():
     transport = FakeTransport(
-        [(200, b'{"access_token":"AT2","refresh_token":"RT2","expires_in":100}')]
+        [
+            (
+                200,
+                b'{"errno":0,"access_token":"AT2","refresh_token":"RT2",'
+                b'"expires_in":2592000,"authorized_paths":["/ai-ops-auto"]}',
+            )
+        ]
     )
     client = BaiduPanClient(app_key="AK", secret_key="SK", transport=transport)
-    tokens = client.refresh("RT")
-    assert tokens.access_token == "AT2"
-    assert "grant_type=refresh_token" in transport.calls[0]["url"]
-    assert "refresh_token=RT" in transport.calls[0]["url"]
+    tokens = client.refresh("RT-OLD")
+    url = transport.calls[0]["url"]
+    assert "xpan/oauth/get" in url
+    assert "method=refresh_token" in url
+    assert "refresh_token=RT-OLD" in url
+    # 官方：新 refresh_token 与 authorized_paths 都要带回，由上层先落盘
+    assert tokens.refresh_token == "RT2"
+    assert tokens.authorized_paths == ["/ai-ops-auto"]
 
 
-def test_authorize_urls_follow_documented_shape():
-    device = parse_device_code(
-        {
-            "device_code": "d",
-            "user_code": "8drp69hk",
-            "verification_url": "https://openapi.baidu.com/device",
-            "qrcode_url": "https://openapi.baidu.com/device/qrcode/abc/8drp69hk",
-            "expires_in": 300,
-            "interval": 5,
-        }
-    )
-    assert build_authorize_url(device) == "https://openapi.baidu.com/device"
-    assert (
-        build_device_qr_text(device)
-        == "https://openapi.baidu.com/device?display=mobile&code=8drp69hk"
-    )
+def test_empty_refresh_token_fails_fast():
+    client = BaiduPanClient(app_key="AK", secret_key="SK")
+    with pytest.raises(BaiduPanAuthError):
+        client.refresh("")
+
+
+@pytest.mark.parametrize(
+    ("pasted", "expected"),
+    [
+        ("ABC123", "ABC123"),
+        ("  ABC123  ", "ABC123"),
+        ("https://example.com/cb?code=ABC123&state=x", "ABC123"),
+        ("https://example.com/cb?state=x&code=ABC123%2Dz", "ABC123-z"),
+    ],
+)
+def test_code_from_callback_accepts_url_or_raw_code(pasted, expected):
+    assert BaiduPanClient.code_from_callback(pasted) == expected
+
+
+def test_code_from_callback_rejects_empty():
+    with pytest.raises(BaiduPanAuthError):
+        BaiduPanClient.code_from_callback("https://example.com/cb?state=x")
 
 
 # ============== §2.1 列表解析 ==============
@@ -384,3 +357,82 @@ def test_create_folder_reports_created_and_rejects_relative_path():
     assert client.create_folder("/ai-ops-auto/inbox") is True
     with pytest.raises(BaiduPanError):
         client.create_folder("ai-ops-auto")
+
+
+# ============== 授权范围校验（最小权限的硬保证） ==============
+
+
+def test_path_is_authorized_checks_exact_and_children():
+    from ai_ops.materials.credentials import path_is_authorized
+
+    paths = ["/ai-ops-auto", "/apps/自媒体素材助手"]
+    assert path_is_authorized(paths, "/ai-ops-auto") is True
+    assert path_is_authorized(paths, "/ai-ops-auto/inbox/photos/a.jpg") is True
+    assert path_is_authorized(paths, "/apps/自媒体素材助手/x") is True
+    # 前缀相同但不是子目录：不能靠字符串 startswith 放行
+    assert path_is_authorized(paths, "/ai-ops-auto-backup") is False
+    assert path_is_authorized(paths, "/DCIM/a.jpg") is False
+
+
+def test_empty_authorized_paths_denies_everything():
+    """没记下授权范围就一律拒绝——旧 token 不能悄悄访问用户没点过头的目录。"""
+
+    from ai_ops.materials.credentials import path_is_authorized
+
+    assert path_is_authorized([], "/ai-ops-auto") is False
+
+
+def test_stored_tokens_roundtrip_keeps_authorized_paths(tmp_path):
+    from ai_ops.materials.credentials import StoredTokens, load_tokens, save_tokens
+
+    path = save_tokens(
+        tmp_path,
+        StoredTokens(
+            refresh_token="RT",
+            access_token="AT",
+            authorized_paths=["/ai-ops-auto"],
+            redirect_uri="https://example.com/cb",
+        ),
+    )
+    loaded = load_tokens(tmp_path)
+    assert loaded.authorized_paths == ["/ai-ops-auto"]
+    assert loaded.redirect_uri == "https://example.com/cb"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_single_use_refresh_token_must_be_overwritten(tmp_path):
+    """刷新返回新 RT 后必须落盘覆盖；继续用旧 RT 会连锁触发鉴权失败。"""
+    from ai_ops.materials.credentials import StoredTokens, load_tokens, save_tokens
+
+    save_tokens(tmp_path, StoredTokens(refresh_token="RT-OLD", authorized_paths=["/ai-ops-auto"]))
+    save_tokens(tmp_path, StoredTokens(refresh_token="RT-NEW", authorized_paths=["/ai-ops-auto"]))
+    assert load_tokens(tmp_path).refresh_token == "RT-NEW"
+
+
+def test_client_rejects_path_outside_authorized_paths_without_request():
+    """干净空间的最后一道锁：越界路径连请求都不发。"""
+    transport = FakeTransport([])
+    client = BaiduPanClient(
+        app_key="AK",
+        secret_key="SK",
+        access_token="AT",
+        transport=transport,
+        authorized_paths=["/ai-ops-auto"],
+    )
+    with pytest.raises(BaiduPanError) as exc:
+        client.list_images("/DCIM")
+    assert "outside authorized_paths" in str(exc.value)
+    assert transport.calls == []  # 请求根本没发出去
+
+
+def test_client_accepts_child_of_authorized_path():
+    transport = FakeTransport([(200, b'{"errno":0,"info":[]}')])
+    client = BaiduPanClient(
+        app_key="AK",
+        secret_key="SK",
+        access_token="AT",
+        transport=transport,
+        authorized_paths=["/ai-ops-auto"],
+    )
+    assert client.list_images("/ai-ops-auto/inbox/photos") == []
+    assert len(transport.calls) == 1

@@ -122,42 +122,62 @@ ai-ops materials init-dirs                                            # 网盘 6
 前置：百度账号完成实名认证（个人/企业均可）、在[控制台](https://pan.baidu.com/union/console/applist)
 创建应用，拿到 **AppKey**（`client_id`）和 **SecretKey**（`client_secret`）。
 
-### 3.1 授权：设备码模式（不需要服务器回调，适合本机常驻服务）
+### 3.1 授权：必须用「目录授权模式」（设备码模式读不到 `/ai-ops-auto`）
 
-官方文档（授权页更新于设备码模式授权文档）三步：
+**这一条是硬约束，不是偏好**：
+
+1. 官方「创建应用」页写明：**2026-06-03 后创建的应用**，`method=download` 等接口
+   **仅支持访问 `/apps/{应用名}` 目录下的文件**。
+2. 要读 `/ai-ops-auto` 这种网盘根目录下的文件夹，必须走「目录授权」：
+   授权链接带 `show_dir=1`，用户在授权页**手动勾选**该目录，平台返回 `authorized_paths`。
+3. **设备码模式没有选目录的界面**，所以授权后读 `/ai-ops-auto` 照样 `20011`。
+
+#### 创建应用时怎么填
+
+| 字段 | 填什么 | 为什么 |
+|---|---|---|
+| 应用用途 | **个人使用** | 免审核、最多 10 用户，自用足够 |
+| 应用类别 | 软件 | — |
+| 应用分类 | 工具效率 | — |
+| 应用名称 | 纯中文，如 **自媒体素材助手** | 控制台只收中文和数字；会出现在授权页和 `/我的应用数据/{名字}` |
+| 应用描述 | ≥30 字且无标点 | 例：`用于个人自媒体工作流自动同步手机拍摄的照片和视频素材按拍摄日期整理并剪辑生成竖屏vlog成片` |
+
+#### 授权流程（CLI 自动做）
 
 ```text
-① 取设备码 / 用户码
-GET https://openapi.baidu.com/oauth/2.0/device/code
-      ?response_type=device_code
-      &client_id=<AppKey>
-      &scope=basic,netdisk
-   请求头必须带 User-Agent: pan.baidu.com
-   返回：device_code, user_code, verification_url, qrcode_url, expires_in(300s), interval(5s)
+① ai-ops materials auth
+   打印授权链接：
+   https://pan.baidu.com/union/oauth/authorize
+        ?response_type=code&client_id=<AppKey>
+        &scope=basic,netdisk&show_dir=1
 
-② 引导授权（二选一）
-   二维码：把 qrcode_url 渲染成二维码，手机百度 / 百度网盘 App 扫码
-   用户码：打开 verification_url，输入 user_code
-   二维码内容拼接规则：https://openapi.baidu.com/device?display=mobile&code=<user_code>
+② 浏览器打开 → 选「指定目录授权」→ 勾选 /ai-ops-auto → 确认
+   （不要选全盘授权：最小权限，平台只读这一个目录）
+   浏览器跳到回调地址，地址栏带 ?code=xxx
 
-③ 轮询换 token
-GET https://openapi.baidu.com/oauth/2.0/token
-      ?grant_type=device_token
-      &code=<device_code>
-      &client_id=<AppKey>
-      &client_secret=<SecretKey>
-   返回：access_token, refresh_token, expires_in(秒), scope
+③ ai-ops materials auth --code "<粘贴地址栏 URL 或纯 code>"
+   GET https://pan.baidu.com/xpan/oauth/get?method=token
+       &client_id=...&client_secret=...&code=...
+   返回：access_token, refresh_token, expires_in, scope, authorized_paths
 ```
 
-- **轮询间隔必须 > 5 秒**，轮询次数上限由 `expires_in / interval` 决定；超过 300 秒设备码作废，重来。
-- `refresh_token` 官方标注有效期 **10 年**；`access_token` 按 `expires_in` 过期，
-  刷新用 `grant_type=refresh_token&refresh_token=...&client_id=...&client_secret=...`。
-- 日常运行**只用 refresh_token 换 access_token**，device_code 只在首次授权用一次。
+**回调地址注意**（官方 FAQ Q14）：**不能填 localhost / 127.0.0.1，必须是公网地址**。
+所以 CLI 默认不传 `redirect_uri`，用平台默认回调地址，让你把地址栏 URL 贴回来即可，
+不需要自己搭公网服务器。如果确有公网地址，写进 `BAIDU_PAN_REDIRECT_URI`。
 
-> 注意：官方文档页把 `expires_in` 标注为「Access Token 的有效期」，但同时提示
-> 「刷新频率」需按自身场景控制。落地时**不要把 `expires_in` 当刷新周期**，应在
-> 收到 `31045` 或本地时间超过 `expires_in - 300s` 时刷新一次，并**串行化刷新**避免并发刷新
-> 把 `refresh_token` 轮换掉。
+**code 一次有效、10 分钟过期**；`authorized_paths` 必须保存，每次请求前校验目标路径在其中。
+
+#### 刷新（每次运行都做）
+
+```text
+GET https://pan.baidu.com/xpan/oauth/get?method=refresh_token
+    &client_id=...&client_secret=...&refresh_token=<上一次的>
+返回新的 access_token / refresh_token；authorized_paths 继承不变
+```
+
+**`refresh_token` 单次有效**：刷新成功后**必须先落盘覆盖旧值，再使用新 token**。
+并发刷新会互相作废，所以刷新要串行。access_token 默认 30 天有效，
+不要拿 `expires_in` 当刷新周期；应在收到 `31045` 或快过期时刷一次。
 
 ### 3.2 目录授权（关键一步，否则永远 `20011`）
 
@@ -176,7 +196,7 @@ GET https://openapi.baidu.com/oauth/2.0/token
 # .env（只本机，绝不提交）
 BAIDU_PAN_APP_KEY=
 BAIDU_PAN_SECRET_KEY=
-BAIDU_PAN_REFRESH_TOKEN=      # 10 年有效，丢了只能重新走设备码授权
+# refresh_token 不在 .env：授权后写 data/materials/.state/baidu_pan.token.json（0600）
 BAIDU_PAN_UID=                # 下载接口的 user_id，取值方式见 §2.3
 BAIDU_PAN_APP_NAME=           # /apps/ 下的应用目录名
 BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔，以 / 开头
@@ -270,7 +290,9 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 ## 9. 参考（官方文档，抓取于 2026-11-30）
 
 - 平台简介 / 接入流程：<https://pan.baidu.com/union/doc/平台简介/接入流程/>
-- 设备码模式授权：<https://pan.baidu.com/union/doc/使用入门/接入授权/设备码模式授权/>
+- 目录授权（本方案用的）：<https://pan.baidu.com/union/doc/使用入门/接入授权/目录授权/>
+- 创建应用（含应用名/描述的填写规则）：<https://pan.baidu.com/union/doc/使用入门/创建应用/>
+- 授权 FAQ（Q14 回调地址不能是本地）：<https://pan.baidu.com/union/doc/使用入门/接入授权/faq/>
 - 权限与配额：<https://pan.baidu.com/union/doc/使用入门/权限与配额/>
 - 目录授权：<https://pan.baidu.com/union/doc/使用入门/接入授权/目录授权/>
 - 获取图片列表：<https://pan.baidu.com/union/doc/基础网盘服务/获取文件信息/获取图片列表/>
@@ -284,7 +306,7 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 
 ```text
 src/ai_ops/materials/
-├── baidu_pan.py     # HTTP 层：设备码授权、imagelist/videolist/recentlist、dlink、断点下载、create_folder
+├── baidu_pan.py     # HTTP 层：目录授权（show_dir=1 + code2token）、列表、dlink、下载、create_folder
 ├── layout.py        # 「干净空间」布局：网盘 /ai-ops-auto 六目录 + 本地三层
 <<<<<<< HEAD
 ├── probe.py         # 本地探测：EXIF 拍摄时间（纯 Python）、JPEG 宽高、ffmpeg 时长/分辨率
@@ -300,7 +322,7 @@ src/ai_ops/materials/
 
 | 命令 | 干什么 | 退出码 |
 |---|---|---|
-| `ai-ops materials auth` | 设备码授权：打印扫码链接 + 用户码，成功后写 refresh_token | 0 / 1 / 2 |
+| `ai-ops materials auth` | 目录授权：打印带 show_dir=1 的链接；`--code` 贴回回调 code | 0 / 1 / 2 |
 | `ai-ops materials init-dirs [--local-only]` | 建 `/ai-ops-auto/{inbox/{photos,videos},workspace,archive}` + 本地三层 | 0 / 2 |
 | `ai-ops materials status [--json]` | 已同步条数、是否在频控窗口、配额档位、同步目录 | 0 |
 | `ai-ops materials list [--path P] [--json]` | **只列不下载**，用来验证目录授权通没通 | 0；20011 → 2；频控 → 3 |
