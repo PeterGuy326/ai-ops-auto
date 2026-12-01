@@ -436,3 +436,21 @@ def test_client_accepts_child_of_authorized_path():
     )
     assert client.list_images("/ai-ops-auto/inbox/photos") == []
     assert len(transport.calls) == 1
+
+
+def test_code_from_callback_unquotes_encoded_suffix():
+    """用户从地址栏复制 code 时尾部 `=` 常被编码成 `%3D`——必须解码。"""
+    assert BaiduPanClient.code_from_callback("ABC%3D") == "ABC="
+
+
+def test_exchange_code_always_sends_redirect_uri():
+    """官方：redirect_uri 三处必须逐字一致，换取时缺了会报 20025。"""
+    transport = FakeTransport(
+        [(200, b'{"errno":0,"access_token":"AT","refresh_token":"RT","expires_in":100}')]
+    )
+    client = BaiduPanClient(app_key="AK", secret_key="SK", transport=transport)
+    client.exchange_code("CODE", redirect_uri="https://pan.baidu.com/union/oauth/authSuccess")
+    assert (
+        "redirect_uri=https%3A%2F%2Fpan.baidu.com%2Funion%2Foauth%2FauthSuccess"
+        in transport.calls[0]["url"]
+    )
