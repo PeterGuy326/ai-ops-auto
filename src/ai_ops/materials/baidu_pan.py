@@ -46,6 +46,8 @@ ERRNO_FREQ_LIMITED = 31034
 ERRNO_ANTI_LEECH = 31326
 ERRNO_DLINK_EXPIRED = 31360
 ERRNO_BAD_SIGNATURE = 31362
+# create 接口：`rtype=1` 时目录已存在返回 -8
+ERRNO_FILE_EXISTS = -8
 
 # 目录型接口的排序字段缺省值不同（imagelist 默认 time/desc，videolist 默认 name/asc），
 # 我们统一显式传 order=time&desc=1，避免「视频列表拿到的第一批永远是文件名 A 开头」。
@@ -360,6 +362,32 @@ class BaiduPanClient:
         payload = self._get_json(f"{MULTIMEDIA_URL}?{urlencode(params)}")
         raise_for_errno(payload)
         return parse_recentlist(payload)
+
+    # ---------- 建目录（唯一的写接口，且只建空目录） ----------
+
+    def create_folder(self, path: str) -> bool:
+        """建一个目录。已存在返回 False（不算失败）。
+
+        `path` 是**要新建的那一层**，父目录必须已存在。调用方按层级顺序建。
+        这是本模块唯一非只读的调用，唯一用途是初始化 /ai-ops-auto 的干净空间。
+        """
+
+        if not path.startswith("/") or path.rstrip("/") == "":
+            raise BaiduPanError(-1, f"create_folder needs an absolute path, got {path!r}")
+        params = {
+            "method": "create",
+            "access_token": self._require_token(),
+            "path": path,
+            "isdir": 1,
+            "rtype": 1,  # 官方 rtype=1：已存在就报 errno=-8，可判定为「已存在」
+            "size": 0,
+        }
+        payload = self._get_json(f"{FILE_URL}?{urlencode(params)}")
+        errno = int(payload.get("errno", 0) or 0)
+        if errno == ERRNO_FILE_EXISTS:
+            return False
+        raise_for_errno(payload)
+        return True
 
     # ---------- 下载 ----------
 

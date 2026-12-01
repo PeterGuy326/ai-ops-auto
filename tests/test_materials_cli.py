@@ -153,7 +153,7 @@ def test_list_ok_prints_totals(patched_settings, monkeypatch, tmp_path):
 
 
 def test_sync_dry_run_does_not_download(patched_settings, monkeypatch, tmp_path):
-    patched_settings(app_key="AK", secret_key="SK", source_dirs="/DCIM")
+    patched_settings(app_key="AK", secret_key="SK", source_dirs="/ai-ops-auto/inbox/photos")
     credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
     calls: list[str] = []
 
@@ -174,12 +174,23 @@ def test_sync_dry_run_does_not_download(patched_settings, monkeypatch, tmp_path)
     assert not (tmp_path / "materials" / "_staging").exists()
 
 
-def test_sync_without_source_dirs_refuses(patched_settings, tmp_path):
+def test_sync_without_explicit_source_dirs_uses_layout_default(
+    patched_settings, monkeypatch, tmp_path
+):
+    """没配 BAIDU_PAN_SOURCE_DIRS 时用布局默认的 inbox 子目录，而不是「不跑」。"""
+
     patched_settings(app_key="AK", secret_key="SK", source_dirs="")
     credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    seen: list[str] = []
+
+    def behaviour(path, kind):
+        seen.append(path)
+        return []
+
+    monkeypatch.setattr(cli_commands, "BaiduPanClient", _fake_client_factory(behaviour))
     result = runner.invoke(cli.app, ["materials", "sync"])
-    assert result.exit_code == 2
-    assert "BAIDU_PAN_SOURCE_DIRS" in result.output
+    assert result.exit_code == 0, result.output
+    assert set(seen) == {"/ai-ops-auto/inbox/photos", "/ai-ops-auto/inbox/videos"}
 
 
 def test_config_errors_are_one_line_without_usage_noise(patched_settings, tmp_path):
@@ -191,3 +202,58 @@ def test_config_errors_are_one_line_without_usage_noise(patched_settings, tmp_pa
     assert "还没有授权" in result.output
     assert "Usage:" not in result.output
     assert "Invalid value" not in result.output
+
+
+def test_init_dirs_local_only_builds_three_layers(patched_settings, tmp_path):
+    patched_settings()
+    result = runner.invoke(cli.app, ["materials", "init-dirs", "--local-only", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["pan_root"] == "/ai-ops-auto"
+    for name in ("inbox", "workspace", "archive"):
+        assert (tmp_path / "materials" / name).is_dir()
+    assert payload["local_created"], "首次应该报告新建了哪些目录"
+
+
+def test_init_dirs_creates_pan_tree_top_down(patched_settings, monkeypatch, tmp_path):
+    """create 要求父目录已存在，所以必须自顶向下、且重复执行不报错。"""
+
+    patched_settings(app_key="AK", secret_key="SK")
+    credentials.save_refresh_token(tmp_path / "materials" / ".state", "RT")
+    order: list[str] = []
+    existing = {"/ai-ops-auto/inbox/photos"}  # 模拟上次已经建过的
+
+    class FakeClient:
+        def __init__(self, **kw):
+            self.user_id = "42"
+
+        def refresh(self, token):
+            from ai_ops.materials.baidu_pan import Tokens
+
+            return Tokens(access_token="AT", refresh_token=token, expires_in=100)
+
+        def create_folder(self, path):
+            order.append(path)
+            if path in existing:
+                return False
+            existing.add(path)
+            return True
+
+    monkeypatch.setattr(cli_commands, "BaiduPanClient", FakeClient)
+    result = runner.invoke(cli.app, ["materials", "init-dirs", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+
+    assert order[0] == "/ai-ops-auto"  # 父目录先建
+    assert payload["pan_created"] == [
+        "/ai-ops-auto",
+        "/ai-ops-auto/inbox",
+        "/ai-ops-auto/inbox/videos",
+        "/ai-ops-auto/workspace",
+        "/ai-ops-auto/archive",
+    ]
+    assert payload["pan_existing"] == ["/ai-ops-auto/inbox/photos"]
+    assert payload["pan_sync_dirs"] == [
+        "/ai-ops-auto/inbox/photos",
+        "/ai-ops-auto/inbox/videos",
+    ]

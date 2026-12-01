@@ -143,14 +143,14 @@ def test_device_auth_flow_through_real_http(pan_server):
 def test_list_with_denied_directory_then_sync_resume_and_302(pan_server, tmp_path: Path):
 
     def imagelist(req, query):
-        if query["parent_path"] == "/DCIM":
+        if query["parent_path"] == "/ai-ops-auto/inbox/photos":
             return _json(
                 {
                     "errno": 0,
                     "info": [
                         {
                             "fs_id": 11,
-                            "path": "/DCIM/a.jpg",
+                            "path": "/ai-ops-auto/inbox/photos/a.jpg",
                             "size": 5,
                             "server_ctime": 1700000000,
                             "server_mtime": 1700000000,
@@ -162,7 +162,7 @@ def test_list_with_denied_directory_then_sync_resume_and_302(pan_server, tmp_pat
         return _json({"errno": 20011, "request_id": 9, "show_msg": "path not allowed"})
 
     def videolist(req, query):
-        if query["parent_path"] == "/DCIM":
+        if query["parent_path"] == "/ai-ops-auto/inbox/photos":
             return _json(
                 {
                     "errno": 0,
@@ -171,7 +171,7 @@ def test_list_with_denied_directory_then_sync_resume_and_302(pan_server, tmp_pat
                     "info": [
                         {
                             "fs_id": 12,
-                            "path": "/DCIM/b.mp4",
+                            "path": "/ai-ops-auto/inbox/photos/b.mp4",
                             "size": len(VIDEO_BYTES),
                             "server_ctime": 1700000000,
                             "server_mtime": 1700000000,
@@ -227,7 +227,7 @@ def test_list_with_denied_directory_then_sync_resume_and_302(pan_server, tmp_pat
     with pytest.raises(BaiduPanError) as exc:
         client.list_images("/BROKEN")
     assert exc.value.errno == 20011
-    assert [f.fs_id for f in client.list_images("/DCIM")] == ["11"]
+    assert [f.fs_id for f in client.list_images("/ai-ops-auto/inbox/photos")] == ["11"]
 
     # 2) 预置一个半截 .part：视频的后半段应该走 Range 续传
     materials = tmp_path / "materials"
@@ -239,13 +239,13 @@ def test_list_with_denied_directory_then_sync_resume_and_302(pan_server, tmp_pat
     report = sync_materials(
         client=client,
         state=state,
-        config=SyncConfig(source_dirs=["/DCIM"], materials_dir=materials),
+        config=SyncConfig(source_dirs=["/ai-ops-auto/inbox/photos"], materials_dir=materials),
     )
 
     assert report.added == 2, report.failures
-    image = materials / "2023-11" / f"{11:010d}" / "a.jpg"
+    image = materials / "inbox" / "2023-11" / f"{11:010d}" / "a.jpg"
     assert image.read_bytes() == b"HELLO"
-    video = materials / "2023-11" / f"{12:010d}" / "b.mp4"
+    video = materials / "inbox" / "2023-11" / f"{12:010d}" / "b.mp4"
     assert video.read_bytes() == VIDEO_BYTES
 
     ranges = [c["range"] for c in FakePanServer.seen if c["path"] == "/dl/b.mp4.real"]
@@ -281,7 +281,7 @@ def test_cli_sync_end_to_end(pan_server, tmp_path: Path, monkeypatch):
                 "info": [
                     {
                         "fs_id": 21,
-                        "path": "/DCIM/c.jpg",
+                        "path": "/ai-ops-auto/inbox/photos/c.jpg",
                         "size": 3,
                         "server_ctime": 1700000000,
                         "server_mtime": 1700000000,
@@ -305,7 +305,7 @@ def test_cli_sync_end_to_end(pan_server, tmp_path: Path, monkeypatch):
         baidu_pan_secret_key = "SK"
         baidu_pan_app_id = ""
         baidu_pan_uid = "42"
-        baidu_pan_source_dirs = "/DCIM"
+        baidu_pan_source_dirs = "/ai-ops-auto/inbox/photos"
         baidu_pan_app_reviewed = False
 
     monkeypatch.setattr(cli_commands, "_settings", lambda: _Settings())
@@ -319,6 +319,8 @@ def test_cli_sync_end_to_end(pan_server, tmp_path: Path, monkeypatch):
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["added"] == 1
-    assert (tmp_path / "materials" / "2023-11" / f"{21:010d}" / "c.jpg").read_bytes() == b"abc"
+    assert (
+        tmp_path / "materials" / "inbox" / "2023-11" / f"{21:010d}" / "c.jpg"
+    ).read_bytes() == b"abc"
     # 刷新后 refresh_token 立刻回写（生产是 10 年一遇，丢了要重新授权）
     assert credentials.load_refresh_token(tmp_path / "materials" / ".state") == "RT"

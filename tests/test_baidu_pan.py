@@ -367,3 +367,20 @@ def test_one_bad_directory_does_not_abort_listing():
 
     good = client.list_images("/GOOD")
     assert [f.fs_id for f in good] == ["5"]
+
+
+def test_create_folder_treats_errno_minus_8_as_already_exists():
+    """官方：create + rtype=1，目录已存在返回 errno=-8。"""
+    transport = FakeTransport([(200, b'{"errno":-8,"path":"/ai-ops-auto"}')])
+    client = BaiduPanClient(app_key="AK", secret_key="SK", access_token="AT", transport=transport)
+    assert client.create_folder("/ai-ops-auto") is False
+    assert "method=create" in transport.calls[0]["url"]
+    assert "isdir=1" in transport.calls[0]["url"]
+
+
+def test_create_folder_reports_created_and_rejects_relative_path():
+    transport = FakeTransport([(200, b'{"errno":0,"fs_id":1}')])
+    client = BaiduPanClient(app_key="AK", secret_key="SK", access_token="AT", transport=transport)
+    assert client.create_folder("/ai-ops-auto/inbox") is True
+    with pytest.raises(BaiduPanError):
+        client.create_folder("ai-ops-auto")

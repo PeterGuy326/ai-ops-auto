@@ -22,8 +22,9 @@ from .baidu_pan import (
     build_device_qr_text,
     select_quota,
 )
+from .layout import Layout
 from .state import MaterialState
-from .sync import SyncConfig, sync_materials
+from .sync import DEFAULT_MATERIAL_ROOT, SyncConfig, sync_materials
 
 materials_app = typer.Typer(help="素材库：手机照片 / 视频 0 步入库（百度网盘）")
 
@@ -79,14 +80,21 @@ def _client(settings, *, need_uid: bool) -> BaiduPanClient:
     return client
 
 
-def _state_dir(settings) -> Path:
+def _layout(settings) -> Layout:
     materials_dir = Path(_env_or(getattr(settings, "data_dir", "./data"), "./data")) / "materials"
-    return materials_dir / ".state"
+    root = _env_or(getattr(settings, "baidu_pan_material_root", ""), DEFAULT_MATERIAL_ROOT)
+    return Layout(pan_root=root, local_root=materials_dir)
+
+
+def _state_dir(settings) -> Path:
+    return _layout(settings).local_root / ".state"
 
 
 def _source_dirs(settings) -> list[str]:
     raw = _env_or(getattr(settings, "baidu_pan_source_dirs", ""), "")
-    return [part.strip() for part in raw.split(",") if part.strip()]
+    dirs = [part.strip() for part in raw.split(",") if part.strip()]
+    # 没配就用布局里约定的 inbox 子目录，而不是「不跑」——少一个手写错的机会。
+    return dirs or _layout(settings).pan_sync_dirs
 
 
 def _emit(payload: dict[str, Any], as_json: bool) -> None:
@@ -139,6 +147,52 @@ def cmd_auth(
     typer.echo(
         "下一步：把要同步的相册目录写进 BAIDU_PAN_SOURCE_DIRS，然后 `ai-ops materials list` 验证能否列到。"
     )
+
+
+@materials_app.command("init-dirs")
+def cmd_init_dirs(
+    local_only: bool = typer.Option(False, "--local-only", help="只建本地目录，不碰网盘"),
+    as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    """建「干净空间」：网盘 /ai-ops-auto/{inbox/{photos,videos},workspace,archive} + 同名本地三层。"""
+
+    settings = _settings()
+    layout = _layout(settings)
+    local_created = layout.ensure_local()
+
+    pan_created: list[str] = []
+    pan_existing: list[str] = []
+    if not local_only:
+        client = _client(settings, need_uid=False)
+        # 自顶向下建：create 要求父目录已存在
+        for directory in layout.pan_dirs_to_create:
+            if client.create_folder(directory):
+                pan_created.append(directory)
+            else:
+                pan_existing.append(directory)
+
+    payload = {
+        "pan_root": layout.pan_root,
+        "pan_created": pan_created,
+        "pan_existing": pan_existing,
+        "local_root": str(layout.local_root.resolve()),
+        "local_created": [str(p) for p in local_created],
+        "pan_sync_dirs": layout.pan_sync_dirs,
+    }
+    if as_json:
+        _emit(payload, True)
+    else:
+        typer.echo(layout.describe())
+        if pan_created:
+            typer.echo("网盘新建：" + "、".join(pan_created))
+        if pan_existing:
+            typer.echo("网盘已存在：" + "、".join(pan_existing))
+        if local_created:
+            typer.echo("本地新建：" + "、".join(str(p) for p in local_created))
+        typer.echo("")
+        typer.echo("下一步：把下面这些写进 .env 的 BAIDU_PAN_SOURCE_DIRS（逗号分隔）：")
+        typer.echo("  " + ",".join(layout.pan_sync_dirs))
+        typer.echo("然后跑 `ai-ops materials list --dry-run` 验证目录授权通没通。")
 
 
 @materials_app.command("status")
