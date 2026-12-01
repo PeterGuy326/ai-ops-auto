@@ -54,9 +54,17 @@ from ..core.schemas import (
 )
 from ..scheduler.worker import execute_job
 from .agent_v1 import router as agent_v1_router
+from .creator_connections import router as creator_connections_router
+from .media_packages import router as media_packages_router
+from .tiktok_inbox import router as tiktok_inbox_router
 from .dependencies import get_session
+from .news_sources import check_project, router as news_sources_router
 from .personal_editorial import router as personal_editorial_router
+from .voice_studio import router as voice_studio_router
 from .publication_evidence import router as publication_evidence_router
+from .project_writing import router as project_writing_router
+from .remote_creator import creator_remote_lifespan, router as remote_creator_router
+from .story_angles import router as story_angles_router
 
 
 @asynccontextmanager
@@ -135,17 +143,37 @@ async def lifespan(app: FastAPI):
             _schema_result["to_rev"],
         )
 
+    # Persisted creator grants, like configured v1 principals, disable anonymous legacy admin.
+    if api_key_dev_mode():
+        from ..core.db import session_scope
+        from ..core.models import CreatorConnection
+        from ..config import settings
+        with session_scope() as db:
+            active = db.scalar(select(CreatorConnection.id).where(CreatorConnection.revoked_at.is_(None)).limit(1))
+        if active is not None:
+            settings.legacy_dev_auth_bypass = False
+            _schema_logger.warning("创作连接已启用；管理工作台需配置 API_KEY")
+
     # Web 进程只负责控制面。APScheduler、持久任务恢复和周期任务由
     # 唯一的 `ai-ops worker` 进程持有，避免 Gunicorn/Uvicorn 多 worker 重复注册。
-    yield
+    async with creator_remote_lifespan(app):
+        yield
     from ..content.wechat_archive import close_windows
     await close_windows()
 
 
 app = FastAPI(title="ai-ops-auto", version="0.1.0", lifespan=lifespan)
 app.include_router(agent_v1_router)
+app.include_router(creator_connections_router)
+app.include_router(remote_creator_router)
+app.include_router(media_packages_router)
+app.include_router(tiktok_inbox_router)
+app.include_router(news_sources_router)
 app.include_router(personal_editorial_router)
+app.include_router(voice_studio_router)
 app.include_router(publication_evidence_router)
+app.include_router(project_writing_router)
+app.include_router(story_angles_router)
 
 
 async def desktop_app(scope, receive, send):
@@ -271,31 +299,38 @@ def news_login_options():
 
 
 @app.get("/news/desk", dependencies=[Depends(require_api_key)])
-def news_desk():
+def news_desk(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.desk import snapshot
+    if topic_id is not None:
+        from ..news import project_news
+        return project_news.snapshot(check_project(db, topic_id))
     return snapshot()
 
 
 @app.get("/news/team", dependencies=[Depends(require_api_key)])
-def news_team():
+def news_team(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.team import view
-
+    if topic_id is not None:
+        return view(check_project(db, topic_id))
     return view()
 
 
 @app.get("/news/github", dependencies=[Depends(require_api_key)])
-def news_github():
+def news_github(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.github_ops import snapshot
-
+    if topic_id is not None:
+        return snapshot(check_project(db, topic_id))
     return snapshot()
 
 
 @app.post("/news/github/sync", dependencies=[Depends(require_api_key)])
-def sync_news_github():
+def sync_news_github(topic_id: int | None = None, db: Session = Depends(get_session)):
     import sqlite3
     from ..news.github_ops import GitHubError, sync
 
     try:
+        if topic_id is not None:
+            return sync(topic_id=check_project(db, topic_id))
         return sync()
     except GitHubError as exc:
         raise HTTPException(503, str(exc)) from exc
@@ -306,13 +341,18 @@ def sync_news_github():
 
 
 @app.post("/news/team/sync", dependencies=[Depends(require_api_key)])
-def sync_news_team():
+def sync_news_team(topic_id: int | None = None, db: Session = Depends(get_session)):
     import sqlite3
     from ..news.orca import OrcaUnavailable
     from ..news.team import sync
 
     try:
+        if topic_id is not None:
+            from ..news import project_news
+            return project_news.sync_handoffs(check_project(db, topic_id))
         return sync()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except OrcaUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     except sqlite3.OperationalError as exc:
@@ -321,7 +361,12 @@ def sync_news_team():
         raise
 
 
-@app.get("/news/editorial-line", dependencies=[Depends(require_api_key)])
+def legacy_news_only(topic_id: int | None = None):
+    if topic_id is not None:
+        raise HTTPException(422, "该入口属于旧科技工作流，请使用当前项目的工作台")
+
+
+@app.get("/news/editorial-line", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 def news_editorial_line():
     """The content line and every pipeline package's verdict against it."""
     from ..news.editorial_line import summary
@@ -329,7 +374,7 @@ def news_editorial_line():
     return summary()
 
 
-@app.post("/news/editorial-line", dependencies=[Depends(require_api_key)])
+@app.post("/news/editorial-line", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 def news_editorial_line_save(body: dict):
     """Replace the content line. Verdicts made against the old line go stale automatically."""
     from ..news.editorial_line import LINE_FILE, line_hash, summary
@@ -343,7 +388,7 @@ def news_editorial_line_save(body: dict):
     return {**summary(), "saved_line_hash": line_hash()}
 
 
-@app.post("/news/editorial-line/review", dependencies=[Depends(require_api_key)])
+@app.post("/news/editorial-line/review", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 async def news_editorial_line_review():
     """Judge every pipeline package against the line. One click, one pass."""
     from ..news.editorial_line import review_all
@@ -355,13 +400,16 @@ async def news_editorial_line_review():
 
 
 @app.post("/news/scan", dependencies=[Depends(require_api_key)])
-async def news_scan():
+async def news_scan(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.workflow import scan
+    if topic_id is not None:
+        from ..news import project_news
+        return await project_news.scan(check_project(db, topic_id))
     _, errors = await scan(168)
     return {"errors": errors}
 
 
-@app.post("/news/analysis", dependencies=[Depends(require_api_key)])
+@app.post("/news/analysis", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 async def news_analysis():
     from datetime import UTC, datetime
     from ..news.desk import period_start
@@ -653,6 +701,11 @@ def download_article(article_id: int, s: Session = Depends(get_session)):
     archive = TemporaryFile()
     try:
         with ZipFile(archive, "w") as bundle:
+            from ..content.media_packages import export_asset_names, write_media_files
+            try:
+                medium = write_media_files(bundle, s, article)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
             bundle.writestr("正文.txt", f"{article.title}\n\n{article.body}\n".encode("utf-8-sig"))
             if "wechat_mp" in (article.target_platforms or []):
                 from html import escape
@@ -677,21 +730,23 @@ def download_article(article_id: int, s: Session = Depends(get_session)):
                 )
                 bundle.writestr("公众号排版稿.html", '<!doctype html><meta charset="utf-8"><article style="font:16px/1.9 sans-serif">'
                                 + "<h1>" + escape(article.title) + "</h1>" + paragraphs + pictures + "</article>")
-            if "github_pages" in (article.target_platforms or []):
+            if "github_pages" in (article.target_platforms or []) and medium != "blog":
                 bundle.writestr("article.md", f"# {article.title}\n\n{article.body}\n")
             if "bilibili" in (article.target_platforms or []) and article.content_type == ContentType.VIDEO:
                 extra = article.extra or {}
                 bundle.writestr("投稿信息.json", json.dumps({"title": article.title, "desc": article.body,
                                 "tags": extra.get("tags", []), "tid": extra.get("bilibili_tid")}, ensure_ascii=False))
+            names = export_asset_names(s, article) if medium == "video" else {}
             for position, asset in enumerate(article.assets, 1):
+                filename = names.get(asset.id) or f"{position:02d}{Path(asset.local_path).suffix.lower()}"
                 if asset.storage_kind == "agent_vault_v1":
                     _media_type(asset, Path(asset.local_path))
                     with closing(_open_vault_media(asset)) as opened:
-                        with bundle.open(f"{position:02d}{opened.vault_path.suffix}", "w") as target:
+                        with bundle.open(filename, "w") as target:
                             copyfileobj(opened.handle, target)
                 else:
                     path, _ = _local_media(asset)
-                    bundle.write(path, f"{position:02d}{path.suffix.lower()}")
+                    bundle.write(path, filename)
                     assets.append(path)
             cover = _package_cover(article)
             if cover is not None and cover not in assets:

@@ -71,6 +71,68 @@ def package_dir(story: Story, style: dict, case_url: str | None) -> Path:
     return root() / f"{story.published[:10]}-{story.key}-{suffix}"
 
 
+class ProjectRequired(ValueError):
+    """A legacy proposal can wait for its operator to confirm a project."""
+
+
+def default_project():
+    path = root() / "project.json"
+    return load(path)["topic_id"] if path.is_file() else None
+
+
+def validate_project(session, topic_id):
+    if type(topic_id) is not int or topic_id < 1 or session.get(Topic, topic_id) is None:
+        raise ValueError("选题绑定的创作项目不存在")
+    return topic_id
+
+
+def bind_project(session, topic_id):
+    validate_project(session, topic_id)
+    with exclusive(root() / "project-binding"):
+        save(root() / "project.json", {"topic_id": topic_id})
+    return {"topic_id": topic_id}
+
+
+def resolve_proposal_project(session, path, proposal, requested=None):
+    recorded = proposal.get("topic_id")
+    if recorded is not None and requested is not None and requested != recorded:
+        raise ValueError("选题已属于其他项目")
+    # Imported or partially recovered files must agree with already staged articles.
+    owners = set(session.scalars(select(Article.topic_id).where(
+        Article.extra["_tech_news"]["package"].as_string() == path.parent.name,
+        Article.extra["_tech_news"]["source_url"].as_string() == proposal["story"]["url"],
+    ).distinct()))
+    if recorded is None and not owners:
+        from .team import belongs_to_home, read_team
+
+        team = read_team()
+        if team and team.get("topic_id") and belongs_to_home(proposal, team):
+            owners.add(team["topic_id"])
+    recorded = recorded if recorded is not None else requested
+    if len(owners) > 1 or (owners and recorded is not None and recorded not in owners):
+        raise ValueError("旧稿包的已有稿件归属与选定项目冲突，请核对")
+    recorded = next(iter(owners), recorded)
+    if recorded is None:
+        if not proposal.get("needs_project"):
+            proposal["needs_project"] = True
+            save(path, proposal)
+        raise ProjectRequired(f"请先在旧新闻工作台为选题 {proposal['code']} 选所属项目，或运行 news claim-project {proposal['code']} --topic-id 项目编号")
+    validate_project(session, recorded)
+    if proposal.get("topic_id") != recorded or proposal.get("needs_project"):
+        proposal.pop("needs_project", None)
+        proposal["topic_id"] = recorded
+        save(path, proposal)
+    return recorded
+
+
+def claim_project(session, code, topic_id):
+    path = proposal_path(code)
+    with exclusive(path.parent):
+        proposal = load(path)
+        owner = resolve_proposal_project(session, path, proposal, topic_id)
+        return {"code": proposal["code"], "topic_id": owner}
+
+
 def stage(
     directory: Path,
     story: Story,
@@ -81,23 +143,17 @@ def stage(
     github_target: str | None = None,
 ) -> dict:
     with session_scope() as session:
-        existing = session.scalars(
-            select(Article).where(
-                Article.extra["_tech_news"]["package"].as_string() == directory.name
-            )
-        ).all()
+        if topic_id is None:
+            raise ProjectRequired("请先为选题确认所属项目再入库")
+        validate_project(session, topic_id)
+        existing = session.scalars(select(Article).where(
+            Article.extra["_tech_news"]["package"].as_string() == directory.name,
+            Article.extra["_tech_news"]["source_url"].as_string() == story.url,
+        )).all()
+        if any(a.topic_id != topic_id for a in existing):
+            raise ValueError("这个旧稿包已在其他项目入库，请核对项目归属")
         if existing:
             return {a.extra["_tech_news"]["edition"]: a.id for a in existing}
-        if topic_id is not None:
-            topic = session.get(Topic, topic_id)
-            if topic is None:
-                raise ValueError("选题绑定的平台专题已不存在")
-        else:
-            topic = session.scalar(select(Topic).where(Topic.name == "科技热点"))
-        if topic is None:
-            topic = Topic(name="科技热点", category="tech")
-            session.add(topic)
-            session.flush()
         manifests = [
             ("wechat", Platform.WECHAT_MP, ContentType.LONG_ARTICLE, editions.wechat),
             ("zhihu", Platform.ZHIHU, ContentType.LONG_ARTICLE, editions.zhihu),
@@ -131,7 +187,7 @@ def stage(
                 images.append(str(directory / "case.png"))
             a = stage_to_library(
                 session,
-                topic_id=topic.id,
+                topic_id=topic_id,
                 title=copy.title,
                 content_type=kind,
                 body=body + f"\n\n来源：{story.url}",
@@ -165,6 +221,8 @@ def proposal_status(proposal: dict) -> dict:
         "route": proposal["route"],
         "approval_chat": proposal.get("chat"),
         "title": proposal["story"]["title"],
+        "needs_project": bool(proposal.get("needs_project")),
+        "topic_id": proposal.get("topic_id"),
         "notice": orca.notice(proposal),
         **({"card": proposal["card"]} if proposal.get("card") else {}),
         **({"error": proposal["error"]} if proposal.get("error") else {}),
@@ -202,6 +260,8 @@ def check_proposal(path: Path, proposal: dict, here: bool, retry_delivery: bool)
 
             team = read_team()
             if belongs_to_home(proposal, team):
+                if proposal.get("topic_id") not in (None, team["topic_id"]):
+                    raise ValueError("所选项目与 Orca 送审团队归属不一致，请核对绑定")
                 proposal["topic_id"] = team["topic_id"]
                 from .github_ops import snapshot
 
@@ -270,6 +330,7 @@ async def produce(
     offer_only=False,
     retry_delivery=False,
     brief: str | None = None,
+    topic_id: int | None = None,
 ) -> dict:
     if brief is not None:
         brief = brief.strip()
@@ -280,6 +341,13 @@ async def produce(
         path = directory / "proposal.json"
         proposal = load(path) if path.exists() else None
         receipt = directory / "manifest.json"
+        if topic_id is not None:
+            with session_scope() as session:
+                validate_project(session, topic_id)
+                if proposal:
+                    resolve_proposal_project(session, path, proposal, topic_id)
+                elif receipt.exists():
+                    raise ValueError("旧成稿缺少原选题记录，无法确认项目归属")
         if (
             brief is not None
             and (proposal or receipt.exists())
@@ -294,6 +362,10 @@ async def produce(
                 else await asyncio.to_thread(send_draft_notice, receipt, result, retry_delivery)
             )
         if proposal is None:
+            owner = topic_id if topic_id is not None else default_project()
+            if owner is not None:
+                with session_scope() as session:
+                    validate_project(session, owner)
             proposal = {
                 "code": uuid4().hex[:12].upper(),
                 "request_id": str(uuid4()),
@@ -304,6 +376,7 @@ async def produce(
                 "story": asdict(story),
                 "style": {key: style[key] for key in ("name", "version", "modes")},
                 "case_url": case_url,
+                **({"topic_id": owner} if owner is not None else {}),
                 **({"brief": brief} if brief else {}),
             }
             save(path, proposal)
@@ -319,6 +392,8 @@ async def produce(
         if offer_only or proposal["status"] != "approved":
             return proposal_status(proposal)
         require_database_at_head()
+        with session_scope() as session:
+            owner = resolve_proposal_project(session, path, proposal)
         # Resume the exact source, case and editorial profile shown to the owner.
         story = Story(**proposal["story"])
         style, case_url = proposal["style"], proposal["case_url"]
@@ -339,7 +414,7 @@ async def produce(
         if copy_file.exists():
             editions = editorial.Editions.model_validate(load(copy_file))
         else:
-            stats = editorial.performance()
+            stats = editorial.performance(topic_id=owner)
             editions = await editorial.write_editions(
                 story,
                 source["evidence"],
@@ -385,13 +460,14 @@ async def produce(
             editions,
             style,
             shots,
-            proposal.get("topic_id"),
+            owner,
             proposal.get("github_target"),
         )
         now = datetime.now(UTC)
         deadline = datetime.fromisoformat(story.published) + timedelta(hours=2)
         result = {
             "package": str(directory),
+            "topic_id": owner,
             "source": story.url,
             "published": story.published,
             "first_seen": story.first_seen,
@@ -500,10 +576,10 @@ def card(code: str) -> dict:
         return proposal_status(proposal)
 
 
-async def review(code: str, *, retry_delivery=False) -> dict:
+async def review(code: str, *, retry_delivery=False, topic_id=None) -> dict:
     p = load(proposal_path(code))
     return await produce(
-        Story(**p["story"]), p["style"], p["case_url"], retry_delivery=retry_delivery
+        Story(**p["story"]), p["style"], p["case_url"], retry_delivery=retry_delivery, topic_id=topic_id
     )
 
 
@@ -580,6 +656,8 @@ async def due():
         if proposal["status"] == "not_sent":
             return True
         if proposal["status"] == "approved":
+            if proposal.get("needs_project"):
+                continue
             failure = directory / "failure.json"
             if not failure.exists() or datetime.fromisoformat(
                 load(failure)["retry_at"]
@@ -614,13 +692,16 @@ async def poll(*, draft=True):
     for story, profile, case in candidates:
         try:
             state = await produce(story, profile, case, offer_only=True)
+        except ValueError as exc:
+            log.warning("选题 %s 等待核对：%s", story.key, exc)
+            continue
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc):
                 raise
             continue
         if state.get("error"):
             log.warning("选题 %s 等待 Orca：%s", state["code"], state["error"])
-        if state.get("status") == "approved":
+        if state.get("status") == "approved" and not state.get("needs_project"):
             approved.append((story, profile, case))
     for story, profile, case in approved:
         directory = package_dir(story, profile, case)
@@ -634,6 +715,9 @@ async def poll(*, draft=True):
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc):
                 raise
+            continue
+        except ProjectRequired as exc:
+            log.info("%s", exc)
             continue
         except Exception as exc:
             log.warning("热点 %s 出稿失败 %s", story.key, type(exc).__name__)

@@ -4,12 +4,13 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { api, type Article, type Topic, type VoiceSource, type WritingVoice } from "@/lib/api"
+import { api, post, type Article, type Topic, type VoiceSource, type WritingVoice } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { QueryError } from "@/components/query-error"
+import { VoiceStudio } from "@/components/voice-studio"
 
 async function readFile(file: File) {
   try { return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()) }
@@ -72,24 +73,27 @@ function VoiceForm({ articles, voices, topicId }: { topicId: number; articles: A
   </fieldset>
 }
 
-export function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?: number | null }) {
+export function ManuscriptForm({ topics, topicId, firstDraft = false }: { topics: Topic[]; topicId?: number | null; firstDraft?: boolean }) {
   const navigate = useNavigate()
   const client = useQueryClient()
   const [topic, setTopic] = useState(String(topicId ?? topics[0]?.id ?? ""))
   const [title, setTitle] = useState("")
   const [body, setBody] = useState("")
   const save = useMutation({
-    mutationFn: () => api.createManuscript(Number(topic), title.trim(), body),
-    onSuccess: a => { void client.invalidateQueries({ queryKey: ["articles"] }); navigate("/articles/" + a.id + "?topic=" + a.topic_id) },
+    mutationFn: () => firstDraft ? post<Article>("/articles/first-draft", { title, body }) : api.createManuscript(Number(topic), title.trim(), body),
+    onSuccess: async a => {
+      await Promise.all([client.invalidateQueries({ queryKey: ["articles"] }), client.invalidateQueries({ queryKey: ["topics"] })])
+      navigate("/articles/" + a.id + "?topic=" + a.topic_id)
+    },
   })
   return <form className="space-y-3" onSubmit={e => { e.preventDefault(); save.mutate() }}>
-    <Label htmlFor="manuscript-topic">所属专题</Label>
+    {firstDraft ? <p className="text-sm text-muted-foreground">稿件将保存到「我的创作」。</p> : <><Label htmlFor="manuscript-topic">所属专题</Label>
     <FieldSelect id="manuscript-topic" required value={topic} placeholder="选择专题" onValueChange={setTopic}>
       {topics.filter(t => !topicId || t.id === topicId).map(t => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}
-    </FieldSelect>
+    </FieldSelect></>}
     <Label htmlFor="manuscript-title">原稿标题</Label><Input id="manuscript-title" required maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
     <Label htmlFor="manuscript-body">原稿全文</Label><Textarea id="manuscript-body" required rows={8} value={body} onChange={e => setBody(e.target.value)}/>
-    <Button disabled={!topic || !title.trim() || !body.trim() || save.isPending}>保存原稿</Button>
+    <Button disabled={(!topic && !firstDraft) || !title.trim() || !body.trim() || save.isPending}>保存原稿</Button>
     <QueryError error={save.error}/>
   </form>
 }
@@ -104,8 +108,13 @@ export function NewManuscript({ topics, topicId }: { topics: Topic[]; topicId: n
   </Dialog>
 }
 
-export function VoiceLibrary({ articles, topicId }: { articles: Article[]; topicId: number | null }) {
+export function VoiceLibrary({ articles, topicId }: { articles?: Article[]; topicId: number | null }) {
   const [open, setOpen] = useState(false)
+  const samples = useQuery({
+    queryKey: ["articles", {topic_id: topicId}],
+    queryFn: () => api.articles(topicId),
+    enabled: open && !!topicId && articles === undefined,
+  })
   const voices = useQuery({
     queryKey: ["voices", topicId],
     queryFn: () => api.voices(topicId!),
@@ -113,10 +122,12 @@ export function VoiceLibrary({ articles, topicId }: { articles: Article[]; topic
   })
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger asChild><Button variant="outline" disabled={!topicId}><SlidersHorizontal/>个人文风档案</Button></DialogTrigger>
-    <DialogContent className="studio-dialog" aria-describedby={undefined}>
+    <DialogContent className="studio-dialog sm:max-w-3xl" aria-describedby={undefined}>
       <DialogTitle>个人文风档案</DialogTitle>
-      <QueryError error={voices.error}/>
-      {topicId && <VoiceForm topicId={topicId} articles={articles} voices={voices.data ?? []}/>}
+      <QueryError error={voices.error || samples.error}/>
+      {topicId && <div key={topicId} className="space-y-4"><VoiceStudio topic={topicId} voices={voices.data ?? []}/>
+        <details className="border-t pt-3"><summary className="cursor-pointer text-sm font-medium">使用全文统计或历史归档建立文风</summary>
+          <div className="pt-3"><VoiceForm topicId={topicId} articles={articles ?? samples.data ?? []} voices={voices.data ?? []}/></div></details></div>}
     </DialogContent>
   </Dialog>
 }

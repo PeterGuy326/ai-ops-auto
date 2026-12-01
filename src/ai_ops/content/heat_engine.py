@@ -18,11 +18,9 @@ from ..core.models import Article, Metrics, PublishJob, Topic
 
 def metric_score(metrics: Metrics) -> float:
     """单条 metrics 打分。log 平滑大数（避免一两条爆款拉偏全局）。"""
-    return (
-        math.log10(metrics.views + 1) * 0.4
-        + math.log10(metrics.likes + 1) * 0.4
-        + math.log10(metrics.comments + 1) * 0.2
-    )
+    inputs = [(metrics.views, 0.4), (metrics.likes, 0.4), (metrics.comments, 0.2)]
+    observed = [(v, w) for v, w in inputs if v is not None]
+    return sum(math.log10(v + 1) * w for v, w in observed) / sum(w for _, w in observed)
 
 
 def latest_metrics_for_article(session: Session, article_id: int) -> list[Metrics]:

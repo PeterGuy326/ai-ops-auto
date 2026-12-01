@@ -33,20 +33,30 @@ def check_writing_samples_command(
 
 
 @news_app.command("sync-team")
-def sync_team():
+def sync_team(topic_id: int | None = None):
     """将 Orca 工作群及带选题编号的研究交接同步到本机内容平台。"""
     from .team import sync
-
-    show(sync())
+    if topic_id is None:
+        show(sync())
+    else:
+        from . import project_news
+        checked_directory(topic_id)
+        show(project_news.sync_handoffs(topic_id))
 
 
 @news_app.command("sync-github")
-def sync_github(repository: str | None = None):
+def sync_github(repository: str | None = None, topic_id: int | None = None):
     """用本机 gh 登录同步账号、公开主项目及 GitHub Pages 信息。"""
     from .github_ops import GitHubError, sync
 
     try:
-        show(sync(repository))
+        if topic_id is None:
+            show(sync(repository))
+        else:
+            checked_directory(topic_id)
+            if repository is not None:
+                raise typer.BadParameter("请在本项目工作台保存 owner/repository，再同步已绑定的仓库")
+            show(sync(topic_id=topic_id))
     except GitHubError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -57,6 +67,30 @@ def bind_chat():
     from .workflow import bind_chat as bind
 
     show(bind())
+
+
+@news_app.command("bind-project")
+def bind_project(topic_id: int = typer.Option(..., min=1)):
+    """指定旧新闻自动化新选题的项目；已登记选题保留原归属。"""
+    from ..core.db import session_scope
+    from . import workflow
+    try:
+        with session_scope() as session:
+            show(workflow.bind_project(session, topic_id))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@news_app.command("claim-project")
+def claim_project(code: str, topic_id: int = typer.Option(..., min=1)):
+    """为旧选题确认项目归属，供原送审流程继续制作。"""
+    from ..core.db import session_scope
+    from . import workflow
+    try:
+        with session_scope() as session:
+            show(workflow.claim_project(session, code, topic_id))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @news_app.command("bind-bot")
@@ -83,10 +117,15 @@ def add_case(
 
 
 @news_app.command()
-def scan(hours: int = typer.Option(48, min=1), query: str = ""):
+def scan(hours: int = typer.Option(48, min=1), query: str = "", topic_id: int | None = None):
     """查看官方新闻候选、发布时间、来源与排序分。"""
     from .workflow import scan as fetch
 
+    if topic_id is not None:
+        from . import project_news
+        checked_directory(topic_id)
+        show(asyncio.run(project_news.scan(topic_id, hours, query)))
+        return
     stories, errors = asyncio.run(fetch(hours, query))
     show({"sources_failed": errors, "stories": [s.summary(datetime.now(UTC)) for s in stories]})
 
@@ -98,6 +137,7 @@ def produce(
     style: Path | None = None,
     case_url: str | None = None,
     here: bool = typer.Option(False, "--here", help="由当前 Orca 会话展示并核对这条选题"),
+    topic_id: int | None = typer.Option(None, min=1),
 ):
     """按标题选择一条送审，收到对应 Orca 会话的同意后才制作草稿。"""
     from ..config import settings
@@ -109,10 +149,13 @@ def produce(
         if not stories:
             raise typer.BadParameter(f"该时间范围无匹配标题。来源错误 {errors}")
         return await build(
-            stories[0], read_style(style or settings.tech_news_style), case_url, here=here
+            stories[0], read_style(style or settings.tech_news_style), case_url, here=here, topic_id=topic_id
         )
 
-    show(asyncio.run(run()))
+    try:
+        show(asyncio.run(run()))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @news_app.command("card")
@@ -135,12 +178,13 @@ def review(
     retry_delivery: bool = typer.Option(
         False, "--retry-delivery", help="重试回执不明的投递，复用原 Orca 请求编号"
     ),
+    topic_id: int | None = typer.Option(None, min=1),
 ):
     """核对该选题的 Orca 会话。收到同意就制作，收到跳过就关闭。"""
     from .workflow import review as check
 
     try:
-        result = asyncio.run(check(code, retry_delivery=retry_delivery))
+        result = asyncio.run(check(code, retry_delivery=retry_delivery, topic_id=topic_id))
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     show(result)
@@ -153,6 +197,7 @@ def offer(
     brief: Path | None = typer.Option(
         None, exists=True, dir_okay=False, help="随选题送审的研究说明（UTF-8）"
     ),
+    topic_id: int | None = typer.Option(None, min=1),
 ):
     """从本机订阅账本按新闻 ID 投递选题，仅送审。"""
     from .sources import Story, ledger
@@ -174,6 +219,7 @@ def offer(
                 read_style(settings.tech_news_style),
                 offer_only=True,
                 here=here,
+                topic_id=topic_id,
                 brief=brief.read_text(encoding="utf-8") if brief else None,
             )
         )
@@ -183,16 +229,25 @@ def offer(
 
 
 @news_app.command()
-def watch(draft: bool = typer.Option(False, "--draft/--scan-only"), once: bool = False):
+def watch(draft: bool = typer.Option(False, "--draft/--scan-only"), once: bool = False,
+          topic_id: int | None = None):
     """每十分钟扫描，--draft 同时发送选题并制作已获同意的草稿。"""
     from ..config import settings
+    from . import project_news
     from .workflow import poll
+    if topic_id is not None:
+        checked_directory(topic_id)
+        if draft:
+            raise typer.BadParameter("项目选题请使用 --scan-only，再到项目工作台批准并选定角度")
 
     async def run():
         while True:
             started = asyncio.get_running_loop().time()
             try:
-                await poll(draft=draft)
+                if topic_id is None:
+                    await poll(draft=draft)
+                else:
+                    show(await project_news.scan(topic_id))
             except Exception as exc:
                 if once:
                     raise
@@ -227,13 +282,23 @@ def analyze(days: int = typer.Option(30, min=1, max=90)):
     show(asyncio.run(review(days)))
 
 
+def checked_directory(topic_id):
+    from ..core.db import session_scope
+    from ..core.models import Topic
+    from . import project_news, workflow
+    if topic_id is None:
+        return workflow.root()
+    with session_scope() as db:
+        if db.get(Topic, topic_id) is None:
+            raise typer.BadParameter("创作项目不存在")
+    return project_news.directory(topic_id)
+
+
 @news_app.command("sources")
-def sources():
+def sources(topic_id: int | None = None):
     """列出订阅清单、启用状态、上次检查及错误。"""
     from .sources import ledger
-    from .workflow import root
-
-    with ledger(root()) as db:
+    with ledger(checked_directory(topic_id), seed_defaults=topic_id is None) as db:
         show(
             [
                 dict(row)
@@ -245,26 +310,39 @@ def sources():
 
 
 @news_app.command("subscribe")
-def subscribe(name: str, url: str):
+def subscribe(name: str, url: str, topic_id: int | None = None):
     """验证并订阅指定的官方 RSS/Atom；同名同网址可重新启用。"""
     from .sources import subscribe as add
-    from .workflow import root
-
-    asyncio.run(add(root(), name, url))
+    asyncio.run(add(checked_directory(topic_id), name, url, seed_defaults=topic_id is None))
     typer.echo(f"已订阅 {name}")
 
 
 @news_app.command("unsubscribe")
-def unsubscribe(name: str):
+def unsubscribe(name: str, topic_id: int | None = None):
     """停止检查指定来源，保留过往报道与草稿。"""
-    from .sources import ledger
-    from .workflow import root
+    from .sources import FeedNotFound, pause_subscription
 
-    with ledger(root()) as db:
-        result = db.execute("UPDATE feeds SET enabled=0 WHERE name=?", (name,))
-        if not result.rowcount:
-            raise typer.BadParameter("未找到该订阅名称")
+    try:
+        pause_subscription(checked_directory(topic_id), name, seed_defaults=topic_id is None)
+    except FeedNotFound as exc:
+        raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"已停用 {name}")
+
+
+@news_app.command("candidates")
+def project_candidates(topic_id: int = typer.Option(..., min=1)):
+    """查看本项目的选题池与人工决定。"""
+    from . import project_news
+    checked_directory(topic_id)
+    show(project_news.snapshot(topic_id)["candidates"])
+
+
+@news_app.command("suggest")
+def suggest(title: str, topic_id: int = typer.Option(..., min=1), summary: str = "", url: str = ""):
+    """将手填选题登记到指定项目，初始状态为待确认。"""
+    from . import project_news
+    checked_directory(topic_id)
+    show(project_news.add_manual(topic_id, title.strip(), summary, url))
 
 
 @news_app.command("accounts")

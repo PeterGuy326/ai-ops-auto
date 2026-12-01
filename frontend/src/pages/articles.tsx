@@ -24,6 +24,8 @@ export default function Articles() {
   const [kind, setKind] = useState("all")
   const articles = useQuery({ queryKey: ["articles", { topic_id: topicId }], queryFn: () => api.articles(topicId) })
   const topics = useQuery({ queryKey: ["topics"], queryFn: api.topics })
+  const collaboration = useQuery({queryKey:["news-collaboration",topicId], enabled:!!topicId,
+    queryFn:()=>api.newsCollaboration(topicId!)})
   const project = topics.data?.find(t => t.id === topicId)
   const rows = articles.data ?? []
   const platforms = [...new Set(rows.flatMap(a => a.target_platforms))]
@@ -44,12 +46,12 @@ export default function Articles() {
     <header className="library-heading">
       <div><h1>内容库</h1><p>{project?.name ?? "全部项目"}{articles.isSuccess && " · "+rows.length+" 篇稿件"}</p></div>
       <div className="actions">
-        {project?.name === "AI 商业本体论" && <Link to="/team" className="link-button">AI 商业本体论选题</Link>}
+        {topicId && collaboration.data?.enabled && <Link to={`/team?topic=${topicId}`} className="link-button">项目协作与 GitHub</Link>}
         <VoiceLibrary articles={rows} topicId={topicId}/>
         {rows.length > 0 && create}
       </div>
     </header>
-    <QueryError error={topics.error || articles.error}/>
+    <QueryError error={topics.error || articles.error || collaboration.error}/>
     {articles.isPending && <p role="status" className="library-loading">正在读取稿件…</p>}
     {articles.isSuccess && (rows.length === 0 ?
       <section className="library-welcome">

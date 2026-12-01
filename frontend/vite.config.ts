@@ -13,6 +13,7 @@ export default defineConfig(({ command }) => ({
   },
   server: {
     proxy: {
+      "/v1": "http://127.0.0.1:8000",
       "/admin/api": "http://127.0.0.1:8000",
       "/admin/session": "http://127.0.0.1:8000",
       "/api": {

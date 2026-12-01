@@ -222,10 +222,8 @@ def build_daily_report(s: Session, d: date_cls) -> str:
             title = art.title if art else f"<article#{job.article_id}>"
             acct = acct_map.get(job.account_id)
             acct_str = acct.nickname if acct else f"acct#{job.account_id}"
-            views = m.views if m else 0
-            engagement = ((m.likes if m else 0)
-                          + (m.comments if m else 0)
-                          + (m.shares if m else 0))
+            views = m.views if m else "—"
+            engagement = m.engagement if m and m.engagement is not None else "—"
             lines.append(
                 f"{i}. 《{title}》- {acct_str} - {job.platform} - "
                 f"{views} 展示 / {engagement} 互动"

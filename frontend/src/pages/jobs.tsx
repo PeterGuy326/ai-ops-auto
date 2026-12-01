@@ -51,6 +51,7 @@ export default function Jobs() {
     <FieldSelect compact label="按账号查看" value={account || "all"} onValueChange={value => { setAccount(value === "all" ? "" : value); setDetail(null) }}>
       <SelectItem value="all">全部账号</SelectItem>{accounts.data?.map(a=><SelectItem value={String(a.id)} key={a.id}>{accountName(a.id)}</SelectItem>)}</FieldSelect></div>
     <QueryError error={error ?? exports.error ?? accounts.error ?? runMut.error ?? collectMut.error}/>
+    {collectMut.data?.skipped && <p role="status">任务 #{collectMut.variables} · {collectMut.data.reason || "暂无可核实读数"}</p>}
     <section className="panel"><div className="panel-heading"><h2>发布结果</h2><span className="meta">{visible?.length ?? 0} 条任务</span></div>
       <div className="record-list">{visible?.map(j=><div className="record-item result-row" key={j.id}><button className="record-open" onClick={()=>setDetail(j.id)}>
         <span className={"channel-symbol "+j.platform}><FileText/></span><span><strong>{j.title}</strong><small>{platformNames[j.platform] ?? j.platform} · {accountName(j.account_id)} · #{j.id} · {j.backfill?"历史回填":"系统任务"}</small>

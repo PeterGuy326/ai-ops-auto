@@ -42,6 +42,7 @@ from .schemas import (
     StageContentRequest,
     StageContentResponse,
 )
+from . import creation_schemas as creation
 
 
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8000"
@@ -266,11 +267,14 @@ class AgentContractClient:
         *,
         request: BaseModel | None = None,
         idempotency_key: str | None = None,
+        timeout: float | None = None,
     ) -> ResponseT:
         headers: dict[str, str] = {}
         if idempotency_key is not None:
             headers["Idempotency-Key"] = _idempotency_key(idempotency_key)
         request_options: dict[str, Any] = {"headers": headers}
+        if timeout is not None:
+            request_options["timeout"] = timeout
         if request is not None:
             request_options["json"] = request.model_dump(mode="json")
 
@@ -365,6 +369,30 @@ class AgentContractClient:
             request=payload,
             idempotency_key=idempotency_key,
         )
+
+    def list_projects(self) -> creation.Projects:
+        return self._request("POST", "/v1/creation/projects", creation.Projects, request=creation.ProjectsRequest())
+
+    def get_writing_context(self, request: creation.ContextRequest) -> creation.WritingContext:
+        return self._request("POST", "/v1/creation/context", creation.WritingContext, request=request)
+
+    def list_drafts(self, request: creation.ListDraftsRequest) -> creation.DraftPage:
+        return self._request("POST", "/v1/creation/drafts/search", creation.DraftPage, request=request)
+
+    def get_draft(self, request: creation.DraftRequest) -> creation.DraftDetail:
+        return self._request("POST", "/v1/creation/drafts/read", creation.DraftDetail, request=request)
+
+    def propose_revision(self, request: creation.RevisionRequest, idempotency_key: str) -> creation.RevisionResponse:
+        return self._request("POST", "/v1/creation/drafts/propose", creation.RevisionResponse,
+                             request=request, idempotency_key=idempotency_key)
+
+    def generate_draft(self, request: creation.GenerateDraftRequest, idempotency_key: str) -> creation.CreatedDraft:
+        return self._request("POST", "/v1/creation/drafts/generate", creation.CreatedDraft,
+                             request=request, idempotency_key=idempotency_key, timeout=190)
+
+    def optimize_draft(self, request: creation.OptimizeDraftRequest, idempotency_key: str) -> creation.RevisionResponse:
+        return self._request("POST", "/v1/creation/drafts/optimize", creation.RevisionResponse,
+                             request=request, idempotency_key=idempotency_key, timeout=190)
 
     def plan_publication(
         self,

@@ -526,6 +526,8 @@ class KuaishouOpenApiPublisher(PublisherBase):
 
     platform = Platform.KUAISHOU
     kind = PublisherKind.KUAISHOU_OPEN_API
+    supports_metrics = True
+    nullable_metric_fields = frozenset({"shares"})
     # No exact renderer projection is audited for this canary: the Agent
     # planner must fail closed for KUAISHOU rather than guess the payload.
     agent_contract_renderer_descriptor = None
@@ -607,6 +609,25 @@ class KuaishouOpenApiPublisher(PublisherBase):
             )
 
     # ---------------- 凭证 ----------------
+
+    async def collect_metrics(self, post_id: str, post_url: str | None, credential: dict) -> dict:
+        from .video_metrics import read_json, unavailable, work_counts
+
+        if not post_id or self._missing_publish_fields(credential) or wire_unsafe_credential_fields(credential):
+            return {"skipped": True, "reason_code":"credential"}
+        async with self._client(15) as client:
+            data = await read_json(client, self._base_url + "/openapi/photo/info", params={
+                "app_id": credential["app_id"], "access_token": credential["access_token"],
+                "photo_id": post_id,
+            }, headers={})
+        info = data.get("video_info")
+        if (type(data.get("result")) is not int or data["result"] != 1
+                or not isinstance(info, dict) or info.get("photo_id") != post_id
+                or info.get("pending") or any(info.get(k) is None for k in ("like_count", "comment_count"))):
+            return unavailable(data, "not_found" if data.get("result") in {120001,120002,120003} else "incomplete")
+        return work_counts(info, {"views": "view_count", "likes": "like_count",
+                                  "comments": "comment_count", "shares": None},
+                           source="kuaishou.photo.info", post_id=post_id)
 
     @staticmethod
     def _missing_publish_fields(credential: dict) -> list[str]:

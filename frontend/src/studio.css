@@ -98,6 +98,19 @@ kbd { margin-left:auto; padding:1px 4px; border:1px solid var(--ui-line); border
 .event .status.pending,.review-status.pending { background:#fff1d8 }
 .event .status.scheduled,.review-status.approved { background:#e6f4eb }
 .recent-panel { margin-top:20px }
+.workspace-tasks { margin-bottom:18px; padding:18px 22px }
+.workspace-task-groups { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px }
+.workspace-task-group h3 { display:flex; align-items:baseline; gap:9px; font-size:15px }
+.workspace-task-group h3 span { color:var(--ui-muted); font-size:13px; font-variant-numeric:tabular-nums }
+.workspace-task-group ul { list-style:none; padding:0; margin:6px 0 }
+.workspace-task-group a { display:flex; flex-direction:column; justify-content:center; min-height:36px; overflow-wrap:anywhere }
+.workspace-task-group a:hover { text-decoration:underline }
+.workspace-task-group small,.workspace-task-group p { color:var(--ui-muted); font-size:13px }
+.workspace-task-group summary { cursor:pointer; font-size:13px; padding:5px 0 }
+@media (max-width:700px) {
+  .workspace-task-groups { grid-template-columns:minmax(0,1fr); gap:12px }
+  .workspace-task-group a { min-height:44px }
+}
 .table-wrap { padding:0 18px 8px }
 .recent-table table { border-collapse:collapse; width:100%; table-layout:fixed }
 .recent-table th { background:#f3f4f8; text-align:left; color:#596274; padding:8px 10px; font-size:12px; font-weight:550 }

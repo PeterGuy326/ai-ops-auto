@@ -1003,6 +1003,9 @@ def open_verified_vaulted_asset(
     it would introduce a symlink/inode replacement race.
     """
 
+    if os.name == "nt":
+        from .windows_media import open_verified
+        return open_verified(asset, vault_root, max_bytes)
     limit = _validated_max_bytes(max_bytes)
     opened = _open_vaulted_asset_fd(
         asset,

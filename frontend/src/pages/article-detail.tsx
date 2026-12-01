@@ -180,7 +180,8 @@ function Detail({ article }: { article: Article }) {
   const archiveText = archive?.summary
   const hasBody = Boolean(article.body) || Boolean(archiveText)
   const downloadable = article.assets.length > 0 || Boolean(article.body)
-  const bodyTitle = editing ? "编辑草稿" : article.content_type === "video" ? "口播稿" : archive ? "摘要" : "正文"
+  const renderedVideo = article.assets.some(asset => asset.asset_type === "video" && asset.meta?.role === "render")
+  const bodyTitle = editing ? "编辑草稿" : renderedVideo ? "作品简介" : article.content_type === "video" ? "口播稿" : archive ? "摘要" : "正文"
   const meta = [
     archive ? null : typeNames[article.content_type] ?? article.content_type,
     formatDate(date),
@@ -226,8 +227,7 @@ function Detail({ article }: { article: Article }) {
       {article.body && <Button variant="outline" onClick={() => void copy(article.body)}>{copied ? <Check/> : <Copy/>}{copied ? "已复制" : "复制正文"}</Button>}
     </div>
     <PlatformWorkLinks article={article} variant="actions"/>
-    {!editing && ["long_article", "image_text"].includes(article.content_type) &&
-      <ManuscriptWorkbench article={article}/>}
+    {!editing && <ManuscriptWorkbench article={article} showMediaDownload={false}/>}
 
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
       {(editing || hasBody) && <Card>

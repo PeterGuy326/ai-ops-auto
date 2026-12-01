@@ -4,10 +4,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 import re
 
-from sqlalchemy import select
-
 from ..core.db import session_scope
-from ..core.models import Topic
 from . import orca, workflow
 
 NAME = "AI 商业本体论"
@@ -28,15 +25,18 @@ def belongs_to_home(proposal, team):
     return (
         team
         and proposal.get("route") == "bot"
+        and team.get("lead_home")
+        and team.get("lead_bot_id")
         and proposal.get("chat") == team["lead_home"]
         and proposal.get("bot_id") == team["lead_bot_id"]
     )
 
 
-def members():
+def members(group_name=NAME, roles=None):
+    roles = ROLES if roles is None else roles
     roster = orca.call("bot", "list")["bots"]
     result = {}
-    for name, role in ROLES.items():
+    for name, role in roles.items():
         bots = [b for b in roster if b["name"] == name and not b.get("server")]
         if len(bots) != 1:
             raise orca.OrcaUnavailable(f"未找到唯一的本机成员「{name}」")
@@ -47,7 +47,7 @@ def members():
         group = [
             chat["id"]
             for chat in active
-            if chat["title"] == NAME and chat["id"].startswith("bot-group-member-")
+            if chat["title"] == group_name and chat["id"].startswith("bot-group-member-")
         ]
         if len(home) != 1 or len(group) != 1:
             raise orca.OrcaUnavailable(f"无法确认「{name}」的群成员身份")
@@ -62,8 +62,13 @@ def members():
     return result
 
 
-def handoffs(entries, staff):
-    authors = {staff[name]["home"]: name for name in ("商业本体研究员", "商业案例核验员")}
+def handoffs(entries, staff, *, authors=None):
+    pattern = r"(?<![0-9A-Fa-f])[A-Fa-f0-9]{12}(?![0-9A-Fa-f])"
+    if authors is not None:
+        pattern = r"(?<![A-Za-z0-9_-])(?:[a-f0-9]{12}|review-[a-f0-9]{64})(?![A-Za-z0-9_-])"
+    authors = {staff[name]["home"]: name for name in (
+        ("商业本体研究员", "商业案例核验员") if authors is None else authors
+    )}
     notes = defaultdict(dict)
     for entry in entries:
         if entry.get("kind") != "message" or entry.get("role") != "user" or entry.get("shortened"):
@@ -77,7 +82,7 @@ def handoffs(entries, staff):
         )
         if not header or header[1].lower() != header[2] or header[2] not in authors:
             continue
-        codes = set(re.findall(r"(?<![0-9A-Fa-f])[A-Fa-f0-9]{12}(?![0-9A-Fa-f])", lines[1]))
+        codes = set(re.findall(pattern, lines[1], re.IGNORECASE))
         if len(codes) != 1:
             continue
         body = []
@@ -87,30 +92,25 @@ def handoffs(entries, staff):
             body.append(line)
         note = "\n".join(body).strip()
         if note:
-            notes[codes.pop().upper()][authors[header[2]]] = note
+            code = codes.pop()
+            key = code.lower() if code.lower().startswith("review-") else code.upper()
+            notes[key][authors[header[2]]] = note
     return notes
 
 
-def sync():
+def sync(*, expected_topic_id=None):
     directory = workflow.root()
     with workflow.exclusive(directory / "team-sync"):
+        previous = read_team()
+        if expected_topic_id is not None and (previous or {}).get("topic_id") != expected_topic_id:
+            raise ValueError("当前项目没有已认领的旧团队绑定")
+        topic_id = (previous or {}).get("topic_id") or workflow.default_project()
+        if topic_id is None:
+            raise workflow.ProjectRequired("请先在旧新闻工作台选择默认创作项目，或运行 news bind-project --topic-id 项目编号")
+        with session_scope() as session:
+            workflow.validate_project(session, topic_id)
         staff = members()
         notes = handoffs(orca.history(staff["科技主笔"]["home"]), staff)
-        previous = read_team()
-        with session_scope() as session:
-            topic = session.get(Topic, previous["topic_id"]) if previous else None
-            if topic is None:
-                topic = session.scalar(select(Topic).where(Topic.name == NAME))
-            if topic is None:
-                topic = Topic(
-                    name=NAME,
-                    category="tech",
-                    keywords=["AI", "商业本体论"],
-                    target_platforms=["wechat_mp", "zhihu", "xiaohongshu", "wechat_video"],
-                )
-                session.add(topic)
-                session.flush()
-            topic_id = topic.id
         team = {
             "name": NAME,
             "topic_id": topic_id,
@@ -129,16 +129,20 @@ def sync():
                     continue
                 if "topic_id" not in proposal and (path.parent / "manifest.json").exists():
                     continue
-                proposal["topic_id"] = topic_id
+                with session_scope() as session:
+                    try:
+                        workflow.resolve_proposal_project(session, path, proposal, topic_id)
+                    except ValueError:
+                        continue
                 proposal.setdefault("team_research", {}).update(notes[proposal["code"]])
                 workflow.save(path, proposal)
         workflow.save(directory / "team.json", team)
     return view()
 
 
-def view():
+def view(topic_id=None):
     team = read_team()
-    if not team:
+    if not team or (topic_id is not None and team["topic_id"] != topic_id):
         return {"team": None, "items": []}
     items = []
     for path in workflow.root().glob("*/proposal.json"):

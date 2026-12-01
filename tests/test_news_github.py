@@ -6,7 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from ai_ops.core.models import Base, Topic
-from ai_ops.news import github_ops, workflow
+from ai_ops.news import github_ops, project_news, workflow
 
 
 def test_sync_binds_account_checks_identity_and_distinguishes_missing_traffic(
@@ -71,6 +71,14 @@ def test_sync_binds_account_checks_identity_and_distinguishes_missing_traffic(
     assert first["daily"][-1] == {"date": yesterday, "views": 3, "clones": None}
     assert len(first["daily"]) == 7 and first["profile_readme"]
     assert first["open_work"] == [] and first["draft_target"] == "writer/writer.github.io"
+    monkeypatch.setattr(project_news, "directory", lambda tid: tmp_path / "projects" / str(tid))
+    project_news.save_binding(2, {**project_news.BINDING, "repository": "writer/project"})
+    scoped = github_ops.sync(topic_id=2)
+    assert scoped["repository"] == "writer/project" and github_ops.snapshot(2) == scoped
+    assert github_ops.snapshot(1) is None
+    project_news.save_binding(2, {**project_news.BINDING, "repository": "writer/another"})
+    assert github_ops.snapshot(2) is None
+    assert github_ops.snapshot() == first
     routes["repos/writer/project/traffic/clones"] = {"count": 0, "uniques": 0, "clones": []}
     routes["repos/writer/writer.github.io/pages"] = github_ops.GitHubError("HTTP 404", 404)
     second = github_ops.sync()

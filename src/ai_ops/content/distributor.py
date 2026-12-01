@@ -293,9 +293,18 @@ def approve(session: Session, article_id: int) -> Article:
     if art.status != ArticleStatus.DRAFT:
         raise ValueError(f"只有 DRAFT(待审) 可审核通过，当前 {art.status}")
     if isinstance((art.extra or {}).get("_tech_news"), dict):
+        from ..core.models import ArticleEditorial, ProjectWritingProfile
         from ..news.editorial_line import current
+        from .project_writing import has_review_rules, review_version, writing_context
 
-        verdict = current(art)
+        rules = writing_context(session, art.topic_id)
+        if session.get(ProjectWritingProfile, art.topic_id) is not None and has_review_rules(rules):
+            history = session.get(ArticleEditorial, art.id)
+            verdict = (history.record if history else {}).get("writing_review")
+            if verdict and verdict.get("version") != review_version(art, rules):
+                verdict = None
+        else:
+            verdict = current(art)
         if verdict is None:
             raise ValueError("这篇稿还没按内容路线审核，先在「内容路线」页点一次审查")
         if not verdict.get("conforms"):
@@ -356,6 +365,7 @@ def distribute(
         update(Article)
         .where(
             Article.id == art.id,
+            Article.topic_id == art.topic_id,
             Article.status == current_status,
         )
         .values(status=ArticleStatus.SCHEDULED, updated_at=datetime.utcnow())
@@ -399,7 +409,7 @@ def _resolve_accounts(
     }
     if account_ids:
         rows = (
-            session.execute(select(Account).where(Account.id.in_(list(account_ids))))
+            session.execute(select(Account).where(Account.id.in_(list(account_ids))).order_by(Account.id).with_for_update())
             .scalars()
             .all()
         )
@@ -422,6 +432,8 @@ def _resolve_accounts(
             .where(Account.platform.in_([p.value for p in platforms]))
             .where((Account.topic_id == art.topic_id) | Account.topic_id.is_(None))
             .where(Account.health.in_([health.value for health in runnable_health]))
+            .order_by(Account.id)
+            .with_for_update()
         )
         .scalars()
         .all()

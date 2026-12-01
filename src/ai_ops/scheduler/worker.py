@@ -692,7 +692,15 @@ async def _execute_job_once(
             _finish_failed_attempt(s, job, error, retryable=False)
             return PublishResult(success=False, error=error)
 
-        # Claim is the point where an article leaves SCHEDULED.  Fan-out
+        # The target may have been reassigned since an older job was queued.
+        # Account reassignment takes this same lock and checks for RUNNING jobs.
+        account = s.get(Account, job.account_id, with_for_update=True, populate_existing=True)
+        if account is None or account.topic_id not in (None, article.topic_id):
+            error = "account 缺失" if account is None else "发布账号已归属其他项目"
+            _finish_failed_attempt(s, job, error, retryable=False)
+            return PublishResult(success=False, retryable=False, error=error)
+
+        # Claim is the point where an article leaves SCHEDULED. Fan-out
         # aggregation keeps it PUBLISHING until every sibling has succeeded.
         _sync_article_status(s, article.id)
 
@@ -715,8 +723,7 @@ async def _execute_job_once(
             return PublishResult(success=False, error=error)
 
         # 风控降权暂停期检查（health_monitor 写入 account.profile["paused_until"]）
-        account = s.get(Account, job.account_id)
-        if account is not None and is_paused(account):
+        if is_paused(account):
             until = get_paused_until(account)
             error = f"账号暂停中至 {until.isoformat() if until else 'unknown'}"
             if until is not None:
@@ -731,10 +738,6 @@ async def _execute_job_once(
         # entering a publisher. UNKNOWN remains allowed for newly-added
         # accounts; DEGRADED/BANNED/EXPIRED require an operator/health check to
         # restore the account before a new job is created or manually retried.
-        if account is None:
-            error = "account 缺失"
-            _finish_failed_attempt(s, job, error, retryable=False)
-            return PublishResult(success=False, retryable=False, error=error)
         account_health = AccountHealth(account.health)
         if account_health not in {AccountHealth.HEALTHY, AccountHealth.UNKNOWN}:
             error = f"账号健康状态 {account_health.value}，禁止发布"
@@ -1316,9 +1319,9 @@ def _materialized_exact_assets(content: PublishContent) -> Iterator[PublishConte
 
     Legacy jobs are returned unchanged. Exact jobs first match every path to the
     approved digest/size/suffix manifest, then securely open and hash the vault
-    inode. The already-open, rewound FD is copied into a new 0700 directory
-    below the configured vault so audited adapters retain their controlled-root
-    boundary. Each destination is created with O_EXCL and changed to 0400.
+    file. POSIX uses a private 0700 directory and 0400 files. Windows uses a
+    protected NTFS directory and read-sharing-only handles. Both keep the
+    execution copies under the configured vault until the adapter returns.
     """
 
     if not content.exact_approval:
@@ -1328,6 +1331,29 @@ def _materialized_exact_assets(content: PublishContent) -> Iterator[PublishConte
     manifest = _validated_exact_asset_manifest(content)
     if not manifest:
         yield content
+        return
+
+    if os.name == "nt":
+        from contextlib import ExitStack
+        from ..agent_contract.windows_media import execution_copies
+        stack = ExitStack()
+        try:
+            try:
+                copies = stack.enter_context(execution_copies(
+                    manifest, settings.agent_asset_vault_root, settings.agent_asset_max_bytes,
+                ))
+            except (AssetVaultError, OSError) as exc:
+                raise ExactAssetMaterializationError(EXACT_ASSET_MATERIALIZATION_ERROR) from exc
+            yield content.model_copy(update={
+                "images": [path for asset, path in copies if asset.asset_type == AssetType.IMAGE],
+                "videos": [path for asset, path in copies if asset.asset_type == AssetType.VIDEO],
+                "approved_assets": [],
+            })
+        finally:
+            try:
+                stack.close()
+            except OSError:
+                logger.exception("worker Windows exact asset execution directory cleanup failed")
         return
 
     temporary: tempfile.TemporaryDirectory[str] | None = None
@@ -2093,6 +2119,10 @@ def republish_job(
 
     if old.status not in _REPUBLISHABLE_STATUSES:
         raise ValueError(f"can only republish FAILED/DEAD jobs, got {old.status}")
+    article = session.get(Article, old.article_id)
+    account = session.get(Account, old.account_id)
+    if article is None or account is None or account.topic_id not in (None, article.topic_id):
+        raise ValueError("原稿或账号缺失，或发布账号已归属其他项目，无法重发")
     prior_result = old.raw_response or {}
     needs_platform_check = bool(
         prior_result.get("outcome_uncertain")

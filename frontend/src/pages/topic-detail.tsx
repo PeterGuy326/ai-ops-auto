@@ -361,6 +361,7 @@ function JobsTab({ topicId }: { topicId: number }) {
       </CardHeader>
       <CardContent>
         <QueryError error={error ?? runMut.error ?? collectMut.error} />
+        {collectMut.data?.skipped && <p role="status">任务 #{collectMut.variables} · {collectMut.data.reason || "暂无可核实读数"}</p>}
         {error ? null : isLoading ? (
           <p className="text-sm text-muted-foreground">加载中...</p>
         ) : data && data.length > 0 ? (

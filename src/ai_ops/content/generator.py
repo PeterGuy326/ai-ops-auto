@@ -5,6 +5,7 @@ driver 可切：OpenAI-compatible / Anthropic / Claude CLI。
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import json
 import os
 from pathlib import Path
 import sys
@@ -64,10 +65,18 @@ class LLMDriver(ABC):
     async def complete(self, system: str, user: str, **kwargs) -> str: ...
 
 
+class ModelConfigurationError(ValueError):
+    """An actionable local configuration problem, safe to show to the operator."""
+
+
 class OpenAIDriver(LLMDriver):
     async def complete(self, system: str, user: str, **kwargs) -> str:
-        from openai import AsyncOpenAI
-
+        if not settings.openai_api_key and settings.openai_base_url.rstrip("/") == "https://api.openai.com/v1":
+            raise ModelConfigurationError("工作台缺少 OPENAI_API_KEY。有已登录的本机 Codex 时也可配置 LLM_DEFAULT=codex_cli。")
+        try:
+            from openai import AsyncOpenAI
+        except ImportError:
+            raise ModelConfigurationError("请为工作台安装 llm-openai 可选依赖，或选用已配置的文本模型。") from None
         client = AsyncOpenAI(api_key=settings.openai_api_key, base_url=settings.openai_base_url)
         resp = await client.chat.completions.create(
             model=kwargs.get("model", settings.openai_model),
@@ -79,8 +88,12 @@ class OpenAIDriver(LLMDriver):
 
 class AnthropicDriver(LLMDriver):
     async def complete(self, system: str, user: str, **kwargs) -> str:
-        from anthropic import AsyncAnthropic
-
+        if not settings.anthropic_api_key:
+            raise ModelConfigurationError("工作台缺少 ANTHROPIC_API_KEY，请配置所选模型后重试。")
+        try:
+            from anthropic import AsyncAnthropic
+        except ImportError:
+            raise ModelConfigurationError("请为工作台安装 llm-anthropic 可选依赖，或选用已配置的文本模型。") from None
         client = AsyncAnthropic(api_key=settings.anthropic_api_key)
         resp = await client.messages.create(
             model=kwargs.get("model", "claude-opus-4-7"),
@@ -196,6 +209,9 @@ def _parse_cli_envelope(stdout: bytes) -> str:
 
 
 def get_driver() -> LLMDriver:
+    if settings.llm_default == "codex_cli":
+        from .codex_voice import CodexVoiceDriver
+        return CodexVoiceDriver()
     if settings.llm_default == "pi":
         return PiDriver()
     if settings.llm_default == "claude_cli":
@@ -203,6 +219,28 @@ def get_driver() -> LLMDriver:
     if settings.llm_default == "anthropic":
         return AnthropicDriver()
     return OpenAIDriver()
+
+
+def _draft_from_response(raw: str, topic_name: str, keywords: list[str]) -> dict:
+    """Accept the requested JSON envelope and preserve complete plain-text responses."""
+    fallback = {"title": topic_name, "body": raw, "tags": keywords, "cover_hint": ""}
+    candidate = raw.strip()
+    first, newline, rest = candidate.partition("\n")
+    if newline and first.strip().lower() in {"```json", "```"} and rest.endswith("```"):
+        candidate = rest[:-3].strip()
+    try:
+        data = json.loads(candidate)
+    except ValueError:
+        return fallback
+    if not isinstance(data, dict) or not isinstance(data.get("body"), str) or not data["body"].strip():
+        return fallback
+    tags = data.get("tags")
+    return {
+        "title": data["title"].strip() if isinstance(data.get("title"), str) and data["title"].strip() else topic_name,
+        "body": data["body"],
+        "tags": tags if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags) else keywords,
+        "cover_hint": data["cover_hint"] if isinstance(data.get("cover_hint"), str) else "",
+    }
 
 
 class ContentGenerator:
@@ -269,18 +307,16 @@ class ContentGenerator:
             from ..core.dedup import is_too_similar as _is_too_similar
             checker = _is_too_similar
 
-        last_body = ""
         for attempt in range(attempts):
             raw = await self.driver.complete(system, user)
-            body = raw[:1000]
-            last_body = body
+            result = _draft_from_response(raw, topic_name, keywords)
             if account_id_hint is None:
                 # 旧路径：不做查重，直出
                 break
             # 新路径：每次生成后查 simhash；命中且还有重生次数则继续 loop
             try:
                 too_similar = checker(
-                    text=body,
+                    text=result["body"],
                     account_id=account_id_hint,
                     days=_DEDUP_LOOKBACK_DAYS,
                     threshold=_DEDUP_HAMMING_THRESHOLD,
@@ -298,24 +334,17 @@ class ContentGenerator:
                     f"{_DEDUP_HAMMING_THRESHOLD}）"
                 )
 
-        body = last_body
         # 反 AI 检测：小红书走 humanize 后处理；其它平台按需扩展
         if (
             settings.xhs_humanize_enabled
             and platform_hint
             and "小红书" in platform_hint
         ):
-            before = ai_smell_score(body)
-            body = humanize_for_xhs(body, HumanizeOptions())
-            after = ai_smell_score(body)
-            return {
-                "title": topic_name,
-                "body": body,
-                "tags": keywords,
-                "cover_hint": "",
-                "humanize": {"ai_smell_before": round(before, 3), "ai_smell_after": round(after, 3)},
-            }
-        return {"title": topic_name, "body": body, "tags": keywords, "cover_hint": ""}
+            before = ai_smell_score(result["body"])
+            result["body"] = humanize_for_xhs(result["body"], HumanizeOptions())
+            result["humanize"] = {"ai_smell_before": round(before, 3),
+                                  "ai_smell_after": round(ai_smell_score(result["body"]), 3)}
+        return result
 
 
 def to_article_in(topic_id: int, gen_result: dict, content_type, target_platforms) -> ArticleIn:

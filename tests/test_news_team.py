@@ -18,6 +18,11 @@ def test_platform_team_sync_uses_pinned_inbox_and_preserves_proposal(tmp_path, m
 
     monkeypatch.setattr(team, "session_scope", scope)
     monkeypatch.setattr(workflow, "root", lambda: tmp_path)
+    with scope() as session:
+        selected = Topic(name="已改名的项目")
+        session.add(selected)
+        session.flush()
+        workflow.bind_project(session, selected.id)
     staff = {
         name: {
             "id": f"bot-{i}",

@@ -86,8 +86,10 @@ def compute_baseline(session: Session, account_id: int, lookback_days: int = 7) 
         if latest is None:
             continue
         views_list.append(latest.views or 0)
-        likes_list.append(latest.likes or 0)
-        comments_list.append(latest.comments or 0)
+        if latest.likes is not None:
+            likes_list.append(latest.likes)
+        if latest.comments is not None:
+            comments_list.append(latest.comments)
 
     sample = len(views_list)
     if sample == 0:
@@ -95,8 +97,8 @@ def compute_baseline(session: Session, account_id: int, lookback_days: int = 7) 
 
     return {
         "views": int(statistics.median(views_list)),
-        "likes": int(statistics.median(likes_list)),
-        "comments": int(statistics.median(comments_list)),
+        "likes": int(statistics.median(likes_list)) if likes_list else None,
+        "comments": int(statistics.median(comments_list)) if comments_list else None,
         "sample_size": sample,
     }
 
@@ -338,8 +340,8 @@ def evaluate_after_metrics(
 
     current = {
         "views": current_metric.views or 0,
-        "likes": current_metric.likes or 0,
-        "comments": current_metric.comments or 0,
+        "likes": current_metric.likes,
+        "comments": current_metric.comments,
     }
 
     baseline = compute_baseline(session, account_id, lookback_days=7)

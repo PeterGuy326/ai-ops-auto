@@ -9,38 +9,35 @@ import { useTopicFilter } from "@/hooks/use-topic-filter"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { QueryError } from "@/components/query-error"
+import { AgentConnections } from "@/components/agent-connections"
+import { CreateProjectForm, ProjectWritingPanel } from "@/components/project-writing-settings"
 
 export default function ProjectSettings() {
   const {topicId, setTopicId} = useTopicFilter()
+  return <SettingsForProject key={topicId ?? "empty"} topicId={topicId} setTopicId={setTopicId}/>
+}
+
+function SettingsForProject({topicId, setTopicId}: ReturnType<typeof useTopicFilter>) {
   const topics = useQuery({queryKey: ["topics"], queryFn: api.topics})
   const project = topics.data?.find(t => t.id === topicId)
   const [projectName, setProjectName] = useState<string | null>(null)
-  const [name, setName] = useState("")
+  const [creating, setCreating] = useState(false)
   const client = useQueryClient()
+  function openProject(id: number) { setCreating(false); setTopicId(id) }
   const rename = useMutation({mutationFn: () => api.updateTopic(topicId!,{name:projectName!.trim()}),
     onSuccess: async () => {await client.invalidateQueries({queryKey:["topics"]}); setProjectName(null)}})
-  const create = useMutation({
-    mutationFn: () => api.createTopic({name: name.trim() || "我的创作", category: "general", keywords: [], target_platforms: []}),
-    onSuccess: async t => { await client.invalidateQueries({queryKey: ["topics"]}); setTopicId(t.id) },
-  })
   const unassigned = useQuery({queryKey: ["unassigned"], queryFn: api.unassigned, enabled: !!project})
   const claim = useMutation({mutationFn: ({kind,id}: {kind: string; id: number|string}) => api.claim(topicId!, kind, id),
     onSuccess: () => client.invalidateQueries()})
   const legacyRows = Object.entries(unassigned.data ?? {}).flatMap(([kind, rows]) =>
     rows.map(row => ({ ...row, kind })))
-  const createForm = <form className="settings-form" onSubmit={e => { e.preventDefault(); create.mutate() }}>
-    <Label htmlFor="new-project">新项目名称</Label>
-    <Input id="new-project" placeholder="默认「我的创作」" maxLength={128} value={name} onChange={e => setName(e.target.value)}/>
-    <Button disabled={create.isPending}>{create.isPending ? "正在创建…" : "创建项目"}</Button>
-    <QueryError error={create.error}/>
-  </form>
 
   return <section>
     <header className="page-heading">
       <div><h1>项目设置</h1><p className="subtitle">{project?.name ?? "创作项目"}</p></div>
-      {project && <Dialog>
+      {project && <Dialog open={creating} onOpenChange={setCreating}>
         <DialogTrigger asChild><Button variant="outline"><FolderPlus/>创建项目</Button></DialogTrigger>
-        <DialogContent aria-describedby={undefined}><DialogTitle>创建项目</DialogTitle>{createForm}</DialogContent>
+        <DialogContent className="studio-dialog" aria-describedby={undefined}><DialogTitle>创建项目</DialogTitle><CreateProjectForm onCreated={openProject}/></DialogContent>
       </Dialog>}
     </header>
     <QueryError error={topics.error}/>
@@ -54,7 +51,10 @@ export default function ProjectSettings() {
           <QueryError error={rename.error}/>
         </form>
         <Link className="settings-details" to={"/topics/"+project.id+"?topic="+project.id}>查看项目详情<ArrowUpRight size={15}/></Link>
+        <Link className="settings-details" to={`/news?topic=${project.id}&section=team`}>配置项目协作与 GitHub<ArrowUpRight size={15}/></Link>
       </section>
+      <ProjectWritingPanel key={"writing:"+project.id} topicId={project.id}/>
+      <AgentConnections key={"agent:"+project.id} topicId={project.id}/>
       <section className="panel settings-section">
         <header><Inbox aria-hidden="true"/><h2>旧数据认领</h2></header>
         <QueryError error={unassigned.error || claim.error}/>
@@ -66,7 +66,7 @@ export default function ProjectSettings() {
         </div>)}
       </section>
     </div> : <div className="settings-grid">
-      <section className="panel settings-section"><header><FolderPlus/><h2>创建项目</h2></header>{createForm}</section>
+      <section className="panel settings-section"><header><FolderPlus/><h2>创建项目</h2></header><CreateProjectForm onCreated={openProject}/></section>
       {!!topics.data?.length && <section className="panel settings-section"><header><Settings2/><h2>已有项目</h2></header>
         {topics.data.map(t => <button className="result" key={t.id} onClick={()=>setTopicId(t.id)}>{t.name}<ArrowUpRight size={15}/></button>)}
       </section>}

@@ -318,6 +318,7 @@ def stage_pack(script, out, topic):
     from ai_ops.agent_contract.client import AgentContractClient, DEFAULT_AGENT_API_URL
     from ai_ops.agent_contract.digest import canonical_sha256
     from ai_ops.agent_contract.schemas import StageContentRequest
+    from ai_ops.content.media_packages import bilibili_article_fields
 
     assets, hashes = [], []
     for filename, kind in (("video.mp4", "video"), ("cover.jpg", "image")):
@@ -328,9 +329,7 @@ def stage_pack(script, out, topic):
             hashes.append(hashlib.file_digest(stream, "sha256").hexdigest())
         assets.append({"asset_type": kind, "source": "external_tool", "local_path": str(path),
                        "meta": {"role": "cover" if kind == "image" else "video"}})
-    request = StageContentRequest(topic_id=topic, title=script["title"], body=script["desc"], content_type="video",
-                                  target_platforms=["bilibili"], assets=assets,
-                                  extra={"tags": script["tags"], "bilibili_tid": int(script["tid"])})
+    request = StageContentRequest(topic_id=topic, assets=assets, **bilibili_article_fields(script))
     key = canonical_sha256({"request": request.model_dump(mode="json"), "files": hashes})
     with AgentContractClient(base_url=os.environ.get("AI_OPS_URL", DEFAULT_AGENT_API_URL),
                              token=os.environ.get("AI_OPS_TOKEN", "")) as client:

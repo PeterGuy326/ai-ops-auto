@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from ai_ops.core.models import Article, Base
+from ai_ops.core.models import Article, Base, Topic
 from ai_ops.news import editorial, item_cards, orca, style, workflow
 from ai_ops.news.sources import Story
 
@@ -69,6 +69,11 @@ async def test_review_native_item_decision(case, github_target, tmp_path, monkey
             yield s
 
     monkeypatch.setattr(workflow, "session_scope", scope)
+    with scope() as session:
+        topic = Topic(name="原生选题卡测试项目")
+        session.add(topic)
+        session.flush()
+        p["topic_id"] = topic.id
     monkeypatch.setattr(workflow, "require_database_at_head", lambda: None)
     directory = workflow.package_dir(Story(**p["story"]), p["style"], None)
     directory.mkdir(parents=True, exist_ok=True)
@@ -95,7 +100,7 @@ async def test_review_native_item_decision(case, github_target, tmp_path, monkey
 
     monkeypatch.setattr(editorial, "write_github", github)
     monkeypatch.setattr(editorial, "write_editions", write)
-    monkeypatch.setattr(editorial, "performance", lambda: {})
+    monkeypatch.setattr(editorial, "performance", lambda *, topic_id: {})
     monkeypatch.setattr(workflow.media, "cards", lambda *args: [])
     monkeypatch.setattr(workflow.media, "render_video", lambda *args: 10)
     first = await workflow.review(p["code"])

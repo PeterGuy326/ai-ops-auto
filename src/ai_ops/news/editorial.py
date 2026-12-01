@@ -136,7 +136,7 @@ async def _adapt(article: ArticleCopy, common: dict, style: dict, stats: dict) -
     return Editions(wechat=article, **result.model_dump())
 
 
-def performance(days: int = 30, *, since: datetime | None = None) -> dict:
+def performance(days: int = 30, *, since: datetime | None = None, topic_id: int | None = None) -> dict:
     from sqlalchemy import select
     from ..core.db import session_scope
     from ..core.enums import JobStatus
@@ -144,7 +144,7 @@ def performance(days: int = 30, *, since: datetime | None = None) -> dict:
 
     # Window-aligned task-bound observations; one observation per successful job.
     with session_scope() as session:
-        rows = session.execute(
+        query = (
             select(
                 Article.extra,
                 PublishJob.platform,
@@ -173,7 +173,10 @@ def performance(days: int = 30, *, since: datetime | None = None) -> dict:
                 .astimezone(UTC)
                 .replace(tzinfo=None),
             )
-        ).all()
+        )
+        if topic_id is not None:
+            query = query.where(Article.topic_id == topic_id)
+        rows = session.execute(query).all()
     groups = {}
     for extra, platform, account, views, likes, comments, shares in rows:
         if not extra or "_tech_news" not in extra:
@@ -201,7 +204,10 @@ def performance(days: int = 30, *, since: datetime | None = None) -> dict:
             for metric, value in zip(
                 ("views", "likes", "comments", "shares"), (views, likes, comments, shares)
             ):
-                g[metric] += value or 0
+                if value is None:
+                    g[metric] = None
+                elif g[metric] is not None:
+                    g[metric] += value
     for g in groups.values():
         if not g["observed"]:
             g.update(dict.fromkeys(("views", "likes", "comments", "shares"), None))

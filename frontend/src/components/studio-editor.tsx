@@ -25,7 +25,7 @@ export function StudioEditor({article}:{article:ArticleDetail}) {
   const original = editorial?.proposal?.source ?? (editorial?.final ? editorial.revisions?.[editorial.final]?.source : undefined)
   const suffix = "?topic="+article.topic_id
   return <><div className="page-heading"><div><h1>稿件编辑</h1><p className="subtitle">{topics.data?.find(t=>t.id===article.topic_id)?.name} · {editorial?.parent ? "平台稿" : "母稿"}{dirty ? " · 有未保存的修改" : ""}</p></div>
-    <div className="actions"><Link className="btn" to={"/articles/"+article.id+suffix+"&view=detail"}>稿件详情</Link><button className="btn primary" disabled={!dirty || !value.title.trim() || save.isPending} onClick={()=>save.mutate()}>{save.isPending?"正在保存…":"保存草稿"}</button></div></div>
+    <div className="actions"><Link className="btn" to={"/articles/"+article.id+suffix+"&view=detail"}>稿件详情</Link><button className="btn primary editor-save" disabled={!dirty || !value.title.trim() || save.isPending} onClick={()=>save.mutate()}>{save.isPending?"正在保存…":"保存草稿"}</button></div></div>
     <div className="editing-grid"><section className="panel"><div className="editor-tabs">{[["body","正文"],["compare","对照原稿"]].map(([id,name])=><button className="tab" key={id} aria-pressed={tab===id} onClick={()=>setTab(id)}>{name}</button>)}</div>
       <div className="paper-pad">{tab==="body" ? <>
         <input className="text-title" aria-label="稿件标题" maxLength={256} disabled={save.isPending} value={value.title} onChange={e=>edit({...value,title:e.target.value})}/>

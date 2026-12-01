@@ -1,11 +1,15 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { Button } from "@/components/ui/button"
+import { SubscriptionSources } from "@/components/news-subscription-sources"
 import { QueryError } from "@/components/query-error"
 import { ArticleCover } from "@/components/article-cover"
-import { api } from "@/lib/api"
+import { api, request } from "@/lib/api"
+import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { platformNames } from "@/lib/article-labels"
+import { useTopicFilter } from "@/hooks/use-topic-filter"
+import { ProjectNews } from "@/components/project-news"
 
 const editions: Record<string, string> = { wechat: "公众号", zhihu: "知乎", xhs: "小红书", video: "讲解视频", github: "GitHub Pages" }
 const states: Record<string, string> = { awaiting_reply: "待确认", approved: "已同意，待完成制作", not_sent: "待投递", delivery_uncertain: "待核验投递" }
@@ -14,8 +18,15 @@ const heading = "text-lg font-semibold"
 const subtle = "text-sm text-muted-foreground"
 
 export default function News() {
+  const {topicId} = useTopicFilter()
+  const [params] = useSearchParams()
+  if (params.has("topic") && !topicId) return <p role="alert">创作项目编号无效，请重新选择项目。</p>
+  return topicId ? <ProjectNews key={topicId} topicId={topicId}/> : <LegacyNews/>
+}
+
+function LegacyNews() {
   const client = useQueryClient()
-  const desk = useQuery({ queryKey: ["news-desk"], queryFn: api.newsDesk, refetchOnWindowFocus: true })
+  const desk = useQuery({ queryKey: ["news-desk", undefined], queryFn: api.newsDesk, refetchOnWindowFocus: true })
   const scan = useMutation({ mutationFn: api.scanNews, onSuccess: () => client.invalidateQueries({queryKey: ["news-desk"]}) })
   const analysis = useMutation({mutationFn: api.analyzeNews})
   const [offer, setOffer] = useState<{ id: string; text: string; copied: boolean }>()
@@ -44,6 +55,7 @@ export default function News() {
       <Button variant="outline" disabled={scan.isPending} onClick={() => scan.mutate()}>{scan.isPending ? "抓取中…" : "抓取一次订阅"}</Button>
     </header>
     <QueryError error={desk.error || scan.error}/>
+    <LegacyProjectPicker key={d.default_project ?? "none"} current={d.default_project}/>
     {scan.isSuccess && <p role="status" className={subtle}>{Object.keys(scan.data.errors).length ? "部分抓取失败，请查看来源状态。" : "本次抓取完成。"}</p>}
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {([["近七天收录", d.story_count], ["选题处理中", d.pending.length], ["近七天完成套数", d.packages.length], ["已接账号", accountCount]] as const).map(([label, value]) =>
@@ -56,14 +68,11 @@ export default function News() {
         <ul className="divide-y">{d.pending.map(p => <li key={p.code} className="space-y-1 py-3">
           <a className="font-medium hover:underline" href={p.url} target="_blank" rel="noreferrer">{p.title}</a>
           <p className={subtle}>{states[p.status] ?? p.status} · <code>{p.code}</code> · {p.approval_location ?? "原送审会话"}</p>
-          {p.topic_id && <Link className="text-sm underline underline-offset-4" to="/team">查看团队研究交接</Link>}
+          {p.topic_id ? <Link className="text-sm underline underline-offset-4" to={"/team?topic="+p.topic_id}>查看所属项目协作</Link>
+            : <LegacyProjectPicker code={p.code}/>}
           {p.error && <p className="text-sm text-destructive">{p.error}</p>}</li>)}</ul>
       </section>
-      <section className={panel}><h2 className={heading}>订阅来源</h2>
-        <ul className="space-y-3">{d.feeds.map(f => <li key={f.name}>
-          <div className="flex justify-between"><strong>{f.name}</strong><span>{f.count} 条</span></div>
-          <p className={subtle}>{f.enabled ? "已启用" : "已暂停"} · {f.last_check ? stamp(f.last_check) + " 检查" : "等待首次检查"}{f.last_error && " · " + f.last_error}</p>
-        </li>)}</ul></section>
+      <SubscriptionSources feeds={d.feeds} stamp={stamp}/>
     </div>
     <details className={panel}><summary className="cursor-pointer font-semibold">写作风格 · {d.style}</summary>
       <ul className="space-y-2 text-sm">{Object.entries(d.style_modes).map(([mode, rule]) => <li key={mode}>{rule}</li>)}</ul>
@@ -94,4 +103,25 @@ export default function News() {
       </li>)}</ul>
     </details>
   </section>
+}
+
+function LegacyProjectPicker({current,code}:{current?:number|null;code?:string}) {
+  const cache = useQueryClient()
+  const topics = useQuery({queryKey:["topics"],queryFn:api.topics})
+  const [selected, select] = useState(current ? String(current) : "")
+  const save = useMutation({mutationFn: () => request(
+    (code ? "/news/legacy-proposals/"+encodeURIComponent(code)+"/claim" : "/news/legacy-project")+"?topic_id="+selected,
+    {method:code ? "POST" : "PUT"}), onSuccess: () => cache.invalidateQueries({queryKey:["news-desk"]})})
+  const id = code ? "legacy-project-"+code : "legacy-default-project"
+  return <div className={code ? "space-y-2" : panel}>
+    <label htmlFor={id}>{code ? "这条选题的所属项目" : "新送审选题的默认项目"}</label>
+    <div className="flex flex-wrap items-center gap-2">
+      <FieldSelect id={id} value={selected} onValueChange={select} placeholder="选择创作项目">
+        {topics.data?.map(t=><SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}
+      </FieldSelect>
+      <Button variant="outline" size="sm" disabled={!selected || Number(selected)===current || save.isPending} onClick={()=>save.mutate()}>
+        {code ? "确认选题归属" : "保存默认项目"}</Button>
+    </div>
+    <QueryError error={topics.error || save.error}/>{save.isSuccess && <p role="status">项目归属已保存。</p>}
+  </div>
 }

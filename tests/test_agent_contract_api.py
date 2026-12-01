@@ -334,6 +334,13 @@ def test_main_application_mounts_the_exact_v1_routes():
     }
     assert actual == {
         ("POST", "/v1/contents"),
+        ("POST", "/v1/creation/projects"),
+        ("POST", "/v1/creation/context"),
+        ("POST", "/v1/creation/drafts/search"),
+        ("POST", "/v1/creation/drafts/read"),
+        ("POST", "/v1/creation/drafts/propose"),
+        ("POST", "/v1/creation/drafts/generate"),
+        ("POST", "/v1/creation/drafts/optimize"),
         ("POST", "/v1/publication-plans"),
         ("POST", "/v1/approval-requests"),
         ("GET", "/v1/approval-requests/{approval_id}"),

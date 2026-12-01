@@ -113,6 +113,33 @@ def _set_account_health(SessionLocal, job_id: int, health: AccountHealth) -> Non
         session.commit()
 
 
+def test_changed_project_blocks_worker_and_republish(production_session_in_memory, monkeypatch):
+    from ai_ops.accounts.manager import assign_project
+    from ai_ops.scheduler import worker
+
+    factory = production_session_in_memory
+    job_id = _mk_publishable_chain(factory)
+    with factory.begin() as s:
+        job = s.get(PublishJob, job_id)
+        other = Topic(name="其他项目")
+        s.add(other)
+        s.flush()
+        assign_project(s, job.account_id, other.id)
+    monkeypatch.setattr(worker, "get_credential", lambda *a: pytest.fail("读取了其他项目的账号凭证"))
+    result = asyncio.run(worker.execute_job(job_id))
+    assert not result.success and not result.retryable and "其他项目" in result.error
+    with factory.begin() as s:
+        job = s.get(PublishJob, job_id)
+        assert job.status == JobStatus.FAILED and job.scheduled_at is None
+        with pytest.raises(ValueError, match="其他项目"):
+            worker.republish_job(s, job_id)
+        assert job.superseded_by_job_id is None
+        job.status = JobStatus.RUNNING
+        s.flush()
+        with pytest.raises(ValueError, match="正在执行"):
+            assign_project(s, job.account_id, None)
+
+
 def _patch_worker_externals(monkeypatch):
     """统一桩掉 worker 外部依赖（凭证 / 限流 / 风控 / 健康 / notify / metrics）。
 

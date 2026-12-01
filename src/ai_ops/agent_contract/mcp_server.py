@@ -1,9 +1,9 @@
-"""Stateless stdio MCP bridge for the Agent contract v1 HTTP API.
+"""Stateless MCP tools for the Agent contract v1 and project authoring.
 
 The bridge deliberately owns no control-plane state.  It never imports the
-database, domain service, legacy administrator API, or a Publisher.  Every tool
-call creates a short-lived :class:`AgentContractClient`, forwards the request to
-the versioned HTTP API, and returns the already-validated v1 DTO.
+database, domain service, legacy administrator API, or a Publisher. Stdio calls
+use a short-lived HTTP client. The remote transport binds a project identity
+and its control-plane calls to one request. Both return the versioned DTOs.
 
 Only Agent-principal operations are exposed.  Human approval review, asset
 download, and approval decisions stay on the separate human credential surface.
@@ -12,10 +12,13 @@ download, and approval decisions stay on the separate human credential surface.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
 import json
 import os
 from typing import Annotated, Any, Literal, TypeVar
 
+import anyio
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -23,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from ai_ops import __version__
 
 from .client import AgentContractClient, ClientError, DEFAULT_AGENT_API_URL
+from . import creation_schemas as creation
 from .schemas import (
     MAX_CONTRACT_REQUEST_BODY_BYTES,
     ApprovalResponse,
@@ -43,6 +47,19 @@ from .schemas import (
 
 TOKEN_ENV = "AI_OPS_TOKEN"
 URL_ENV = "AI_OPS_URL"
+MODEL_TOOLS_ENV = "AI_OPS_MCP_WORKSPACE_MODEL"
+MODEL_TOOL_SCOPES = {"generate_draft": "content:stage", "optimize_draft": "creator:revise"}
+
+
+@dataclass(frozen=True)
+class RemoteCreatorContext:
+    origin: str
+    scopes: frozenset[str]
+    invoke: Callable
+    invoke_model: Callable
+
+
+remote_context: ContextVar[RemoteCreatorContext | None] = ContextVar("remote_creator", default=None)
 
 # MCP requires an object at the root of structuredContent for older negotiated
 # protocol revisions.  The concrete value is still validated by the existing
@@ -114,7 +131,46 @@ class _ReviewPerformanceInput(_StrictToolInput):
     request: PerformanceReviewRequest
 
 
+class _ContextInput(_StrictToolInput):
+    request: creation.ContextRequest
+
+
+class _CreatorStageInput(_StrictToolInput):
+    request: creation.ManuscriptRequest
+    idempotency_key: IdempotencyKey
+
+
+class _DraftSearchInput(_StrictToolInput):
+    request: creation.ListDraftsRequest
+
+
+class _DraftReadInput(_StrictToolInput):
+    request: creation.DraftRequest
+
+
+class _RevisionInput(_StrictToolInput):
+    request: creation.RevisionRequest
+    idempotency_key: IdempotencyKey
+
+
+class _GenerateInput(_StrictToolInput):
+    request: creation.GenerateDraftRequest
+    idempotency_key: IdempotencyKey
+
+
+class _OptimizeInput(_StrictToolInput):
+    request: creation.OptimizeDraftRequest
+    idempotency_key: IdempotencyKey
+
+
 _TOOL_INPUT_TYPES: dict[str, type[_StrictToolInput]] = {
+    "generate_draft": _GenerateInput,
+    "optimize_draft": _OptimizeInput,
+    "list_projects": _StrictToolInput,
+    "get_writing_context": _ContextInput,
+    "list_drafts": _DraftSearchInput,
+    "get_draft": _DraftReadInput,
+    "propose_revision": _RevisionInput,
     "stage_content": _StageContentInput,
     "plan_publication": _PlanPublicationInput,
     "request_approval": _RequestApprovalInput,
@@ -125,6 +181,13 @@ _TOOL_INPUT_TYPES: dict[str, type[_StrictToolInput]] = {
 }
 
 _TOOL_RESPONSE_TYPES: dict[str, type[BaseModel]] = {
+    "generate_draft": creation.CreatedDraft,
+    "optimize_draft": creation.RevisionResponse,
+    "list_projects": creation.Projects,
+    "get_writing_context": creation.WritingContext,
+    "list_drafts": creation.DraftPage,
+    "get_draft": creation.DraftDetail,
+    "propose_revision": creation.RevisionResponse,
     "stage_content": StageContentResponse,
     "plan_publication": PlanPublicationResponse,
     "request_approval": ApprovalResponse,
@@ -150,12 +213,15 @@ def _output_schema(response_type: type[BaseModel]) -> dict[str, object]:
 class AgentMCPServer(MCPServer):
     """MCPServer with strict, redacted validation for the public tool envelope."""
 
+    stage_response_type = StageContentResponse
+    stage_input_type = _StageContentInput
+
     async def list_tools(self):
         tools = await super().list_tools()
         strict_tools = []
         for tool in tools:
-            input_type = _TOOL_INPUT_TYPES.get(tool.name)
-            response_type = _TOOL_RESPONSE_TYPES.get(tool.name)
+            input_type = self.stage_input_type if tool.name == "stage_content" else _TOOL_INPUT_TYPES.get(tool.name)
+            response_type = self.stage_response_type if tool.name == "stage_content" else _TOOL_RESPONSE_TYPES.get(tool.name)
             if input_type is None or response_type is None:  # pragma: no cover - registration guard
                 strict_tools.append(tool)
                 continue
@@ -170,7 +236,7 @@ class AgentMCPServer(MCPServer):
         return strict_tools
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
-        input_type = _TOOL_INPUT_TYPES.get(name)
+        input_type = self.stage_input_type if name == "stage_content" else _TOOL_INPUT_TYPES.get(name)
         if input_type is not None:
             try:
                 encoded = json.dumps(
@@ -204,7 +270,7 @@ _READ_ONLY = ToolAnnotations(
     idempotent_hint=True,
     open_world_hint=False,
 )
-_METRICS_WRITE = ToolAnnotations(
+_EXTERNAL_WRITE = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=False,
     idempotent_hint=True,
@@ -247,26 +313,33 @@ def _client_failure(code: str, message: str) -> CallToolResult:
     return _result(envelope.model_dump(mode="json"), is_error=True)
 
 
+def _failure_from_client(exc: ClientError) -> CallToolResult:
+    try:
+        envelope = _MCPErrorEnvelope.model_validate(exc.to_dict(), strict=True)
+    except ValidationError:
+        return _client_failure("client_failure", "Agent API MCP tool failed")
+    return _result(envelope.model_dump(mode="json"), is_error=True)
+
+
 def _invoke(
     operation: Callable[[AgentContractClient], ResponseT],
     response_type: type[ResponseT],
 ) -> CallToolResult:
     """Invoke one HTTP operation with a fresh client and a redacted error surface."""
 
-    token = os.environ.get(TOKEN_ENV)
-    if not token:
-        return _client_failure(
-            "missing_token",
-            f"{TOKEN_ENV} environment variable is required",
-        )
-
     client: AgentContractClient | None = None
     try:
-        client = AgentContractClient(
-            base_url=os.environ.get(URL_ENV, DEFAULT_AGENT_API_URL),
-            token=token,
-        )
-        response = operation(client)
+        bound = remote_context.get()
+        if bound is not None:
+            response = bound.invoke(operation)
+        else:
+            token = os.environ.get(TOKEN_ENV)
+            if not token:
+                return _client_failure("missing_token", f"{TOKEN_ENV} environment variable is required")
+            client = AgentContractClient(
+                base_url=os.environ.get(URL_ENV, DEFAULT_AGENT_API_URL), token=token,
+            )
+            response = operation(client)
         if not isinstance(response, response_type):
             return _client_failure(
                 "invalid_response",
@@ -274,11 +347,7 @@ def _invoke(
             )
         return _result(response.model_dump(mode="json"))
     except ClientError as exc:
-        try:
-            envelope = _MCPErrorEnvelope.model_validate(exc.to_dict(), strict=True)
-        except ValidationError:
-            return _client_failure("client_failure", "Agent API MCP tool failed")
-        return _result(envelope.model_dump(mode="json"), is_error=True)
+        return _failure_from_client(exc)
     except Exception:
         # Never copy exception text across the Agent boundary: transport
         # exceptions can include URLs, request data, headers, or local paths.
@@ -384,7 +453,7 @@ def get_job_status(job_id: JobIdentifier) -> StructuredResult:
         "snapshot. This is an open-world write, not a read-only query. Requires metrics:collect and "
         "an explicit idempotency key."
     ),
-    annotations=_METRICS_WRITE,
+    annotations=_EXTERNAL_WRITE,
 )
 def collect_metrics(
     request: CollectMetricsRequest,
@@ -411,10 +480,141 @@ def review_performance(request: PerformanceReviewRequest) -> StructuredResult:
     )
 
 
+class CreatorMCPServer(AgentMCPServer):
+    stage_response_type = creation.CreatedDraft
+    stage_input_type = _CreatorStageInput
+
+    def _advertises(self, name):
+        bound = remote_context.get()
+        if self is remote_creator_server and bound is None:
+            return False
+        if name not in MODEL_TOOL_SCOPES:
+            return True
+        if bound is not None:
+            return "creator:model" in bound.scopes and MODEL_TOOL_SCOPES[name] in bound.scopes
+        return name in os.environ.get(MODEL_TOOLS_ENV, "").split(",")
+
+    async def list_tools(self):
+        return [tool for tool in await super().list_tools() if self._advertises(tool.name)]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        if not self._advertises(name):
+            return _client_failure("insufficient_scope", "此连接未启用该创作工具")
+        return await super().call_tool(name, arguments, context)
+
+
+_creator_settings = dict(
+    name="ai-ops-creator", title="AI Ops 项目创作", version=__version__, log_level="WARNING",
+    instructions="Read the project's writing context, write with your current model, and save the complete manuscript. "
+                 "For edits read the original and submit numbered paragraph suggestions against its base_version. "
+                 "Use workbench model tools only when the author explicitly requests workbench inference. "
+                 "Show the returned edit_url for author review.",
+)
+creator_server = CreatorMCPServer(**_creator_settings)
+remote_creator_server = CreatorMCPServer(**_creator_settings)
+
+
+def creator_tool(**options):
+    def register(fn):
+        creator_server.tool(**options)(fn)
+        remote_creator_server.tool(**options)(fn)
+        return fn
+    return register
+
+
+def _editor_url(article_id: int) -> str:
+    bound = remote_context.get()
+    origin = bound.origin if bound is not None else os.environ.get(URL_ENV, DEFAULT_AGENT_API_URL)
+    return origin.rstrip("/") + creation.editor_path(article_id)
+
+
+@creator_tool(annotations=_READ_ONLY)
+def list_projects() -> StructuredResult:
+    """List projects granted to this creator connection."""
+    return _invoke(lambda client: client.list_projects(), creation.Projects)
+
+
+@creator_tool(annotations=_READ_ONLY)
+def get_writing_context(request: creation.ContextRequest) -> StructuredResult:
+    """Read the project's audience, rules and available voices. Select a voice_version to read its rules."""
+    return _invoke(lambda client: client.get_writing_context(request), creation.WritingContext)
+
+
+@creator_tool(annotations=_READ_ONLY)
+def list_drafts(request: creation.ListDraftsRequest) -> StructuredResult:
+    """Find manuscripts by title and inclusive creation date in the workbench timezone. Page with next_before_id."""
+    return _invoke(lambda client: client.list_drafts(request), creation.DraftPage)
+
+
+@creator_tool(annotations=_READ_ONLY)
+def get_draft(request: creation.DraftRequest) -> StructuredResult:
+    """Read the complete manuscript, numbered paragraphs, edit link and current base_version."""
+    def read(client):
+        draft = client.get_draft(request)
+        return draft.model_copy(update={"edit_url": _editor_url(draft.draft.id)})
+    return _invoke(read, creation.DraftDetail)
+
+
+@creator_tool(name="stage_content", annotations=_ADDITIVE_IDEMPOTENT)
+def stage_manuscript(request: creation.ManuscriptRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
+    """Save a complete manuscript as a local draft. Use long_article or image_text, and retain the key for retries."""
+    def stage(client):
+        staged = client.stage_content(request.as_stage_request(), idempotency_key)
+        return creation.CreatedDraft(**staged.model_dump(), edit_url=_editor_url(staged.content_id))
+    return _invoke(stage, creation.CreatedDraft)
+
+
+@creator_tool(annotations=_ADDITIVE_IDEMPOTENT)
+def propose_revision(request: creation.RevisionRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
+    """Submit paragraph replacements for author review, preserving facts. Read the draft again on revision_conflict."""
+    def propose(client):
+        proposal = client.propose_revision(request, idempotency_key)
+        return proposal.model_copy(update={"edit_url": _editor_url(proposal.article_id)})
+    return _invoke(propose, creation.RevisionResponse)
+
+
+async def _model_tool(name, request, key, response_type):
+    def editor_link(response):
+        article_id = response.content_id if isinstance(response, creation.CreatedDraft) else response.article_id
+        return response.model_copy(update={"edit_url": _editor_url(article_id)})
+
+    bound = remote_context.get()
+    if bound is None:
+        def operation(client):
+            return editor_link(getattr(client, name)(request, key))
+        return await anyio.to_thread.run_sync(_invoke, operation, response_type)
+    # Remote inference is already asynchronous. Do not reserve an SDK worker
+    # thread while the provider runs; revocation and other tools need that pool.
+    try:
+        response = await bound.invoke_model(name, request, key)
+        if not isinstance(response, response_type):
+            return _client_failure("invalid_response", "Agent API client returned an invalid contract response")
+        return _result(editor_link(response).model_dump(mode="json"))
+    except ClientError as exc:
+        return _failure_from_client(exc)
+    except Exception:
+        return _client_failure("client_failure", "Agent API MCP tool failed")
+
+
+@creator_tool(annotations=_EXTERNAL_WRITE)
+async def generate_draft(request: creation.GenerateDraftRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
+    """On the author's explicit request, use their workbench model and quota to write and save a draft from material."""
+    return await _model_tool("generate_draft", request, idempotency_key, creation.CreatedDraft)
+
+
+@creator_tool(annotations=_EXTERNAL_WRITE)
+async def optimize_draft(request: creation.OptimizeDraftRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
+    """On explicit request, use the workbench model and quota to suggest edits for the author's review."""
+    return await _model_tool("optimize_draft", request, idempotency_key, creation.RevisionResponse)
+
+
 def main() -> None:
     """Run the dedicated MCP process over stdio."""
 
-    server.run(transport="stdio")
+    profile = os.environ.get("AI_OPS_MCP_PROFILE", "operations")
+    if profile not in {"operations", "creator"}:
+        raise SystemExit("AI_OPS_MCP_PROFILE must be operations or creator")
+    (creator_server if profile == "creator" else server).run(transport="stdio")
 
 
 __all__ = [
