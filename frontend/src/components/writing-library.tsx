@@ -1,4 +1,5 @@
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Plus, SlidersHorizontal } from "lucide-react"
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -92,14 +93,29 @@ export function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?:
   </form>
 }
 
-export function WritingLibrary({ articles, topics, topicId }: { articles: Article[]; topics: Topic[]; topicId?: number | null }) {
-  const [tab, setTab] = useState<"voice" | "draft" | null>(null)
-  const voices = useQuery({ queryKey: ["voices", topicId], queryFn: () => api.voices(topicId!), enabled: tab === "voice" && !!topicId })
-  return <div className="actions"><Button variant="outline" disabled={!topicId} onClick={()=>setTab("voice")}>个人文风档案</Button>
-    <Button onClick={()=>setTab("draft")}>新建稿件</Button>
-    <Dialog open={tab!==null} onOpenChange={next=>{if(!next)setTab(null)}}><DialogContent className="studio-dialog" aria-describedby={undefined}>
-      <DialogTitle>{tab==="draft"?"新建稿件":"个人文风档案"}</DialogTitle>
-      {tab==="draft" ? <ManuscriptForm topics={topics} topicId={topicId}/> : tab==="voice" && topicId && <>
-        <QueryError error={voices.error}/><VoiceForm topicId={topicId} articles={articles} voices={voices.data ?? []}/></>}
-    </DialogContent></Dialog></div>
+export function NewManuscript({ topics, topicId }: { topics: Topic[]; topicId: number | null }) {
+  return <Dialog>
+    <DialogTrigger asChild><Button><Plus/>新建稿件</Button></DialogTrigger>
+    <DialogContent className="studio-dialog" aria-describedby={undefined}>
+      <DialogTitle>新建稿件</DialogTitle>
+      <ManuscriptForm topics={topics} topicId={topicId}/>
+    </DialogContent>
+  </Dialog>
+}
+
+export function VoiceLibrary({ articles, topicId }: { articles: Article[]; topicId: number | null }) {
+  const [open, setOpen] = useState(false)
+  const voices = useQuery({
+    queryKey: ["voices", topicId],
+    queryFn: () => api.voices(topicId!),
+    enabled: open && !!topicId,
+  })
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger asChild><Button variant="outline" disabled={!topicId}><SlidersHorizontal/>个人文风档案</Button></DialogTrigger>
+    <DialogContent className="studio-dialog" aria-describedby={undefined}>
+      <DialogTitle>个人文风档案</DialogTitle>
+      <QueryError error={voices.error}/>
+      {topicId && <VoiceForm topicId={topicId} articles={articles} voices={voices.data ?? []}/>}
+    </DialogContent>
+  </Dialog>
 }
