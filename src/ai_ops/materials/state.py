@@ -87,9 +87,12 @@ class MaterialState:
         height: int | None = None,
     ) -> None:
         self.seen_fs_ids.add(fs_id)
+        # `ctime` 是网盘的 server_ctime，**上传时间不是拍摄时间**。
+        # 真实拍摄时间由 sync 阶段本地探测后写进 taken_at。
         self.records[fs_id] = {
             "path": path,
             "size": size,
+            "uploaded_at": ctime,
             "ctime": ctime,
             "mtime": mtime,
             "width": width,
@@ -98,6 +101,33 @@ class MaterialState:
             "local_path": local_path,
             "source": "baidu_pan",
         }
+
+    def mark_probed(
+        self,
+        fs_id: str,
+        *,
+        taken_at: int | None,
+        taken_at_source: str,
+        duration_seconds: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        orientation: int | None = None,
+    ) -> None:
+        """把本地探测结果并进记录。探测失败（全 None）也要留痕，标 source=none。"""
+
+        record = self.records.get(fs_id)
+        if record is None:
+            raise KeyError(f"fs_id {fs_id} not synced; probe before sync is a bug")
+        record["taken_at"] = taken_at
+        record["taken_at_source"] = taken_at_source
+        if duration_seconds is not None:
+            record["duration_seconds"] = duration_seconds
+        if width is not None:
+            record["width"] = width
+        if height is not None:
+            record["height"] = height
+        if orientation is not None:
+            record["orientation"] = orientation
 
     def mark_rate_limited(self, until: float) -> None:
         self.rate_limited_until = until

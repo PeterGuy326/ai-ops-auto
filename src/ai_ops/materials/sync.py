@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
+from . import probe as probe_mod
 from .baidu_pan import BaiduPanError, RateLimited, RemoteFile
 from .state import MaterialState
 
@@ -239,8 +240,34 @@ def _fetch_one(
         width=file.width,
         height=file.height,
     )
+    _record_probe(state, file.fs_id, final, kind)
     return SyncRecord(
         fs_id=file.fs_id, path=file.path, local_path=str(final), kind=kind, size=file.size
+    )
+
+
+def _record_probe(state: MaterialState, fs_id: str, local_path: Path, kind: str) -> None:
+    """下载完立刻探测拍摄时间 / 时长 / 宽高。
+
+    探测失败**不影响同步成功**：文件已经在盘上了，少一个字段不该让整轮报错。
+    但必须记下 `taken_at_source=none`，下游据此决定要不要用上传时间兜底，
+    而不是把「上传时间」当成「拍摄时间」默认值。
+    """
+
+    try:
+        info = probe_mod.probe(local_path, kind=kind)
+    except Exception as exc:  # noqa: BLE001 - 探测永远不能让同步失败
+        logger.warning("materials: probe failed for %s: %s", local_path, exc)
+        state.mark_probed(fs_id, taken_at=None, taken_at_source="none")
+        return
+    state.mark_probed(
+        fs_id,
+        taken_at=int(info.taken_at.timestamp()) if info.taken_at else None,
+        taken_at_source=info.taken_at_source or "none",
+        duration_seconds=info.duration_seconds,
+        width=info.width,
+        height=info.height,
+        orientation=info.orientation,
     )
 
 

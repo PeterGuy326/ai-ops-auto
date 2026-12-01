@@ -23,6 +23,18 @@ from ai_ops.materials.baidu_pan import BaiduPanError, RateLimited, RemoteFile
 runner = CliRunner()
 
 
+def _json_from_output(output: str) -> dict:
+    """只取 stdout 里的 JSON 块。
+
+    全量跑时 pytest 的 logging 插件会把别的 handler 的报错打到捕获的 stdout 里，
+    直接 json.loads(result.output) 会被这行日志噎住。取最后一个 '{' 开头的整块。
+    """
+
+    start = output.find("{")
+    assert start >= 0, output
+    return json.loads(output[start:])
+
+
 class _Settings:
     def __init__(self, tmp_path: Path, **kw):
         self.data_dir = tmp_path
@@ -257,3 +269,121 @@ def test_init_dirs_creates_pan_tree_top_down(patched_settings, monkeypatch, tmp_
         "/ai-ops-auto/inbox/photos",
         "/ai-ops-auto/inbox/videos",
     ]
+
+
+# ============== volumes / vlog ==============
+
+
+def _seed_state(tmp_path: Path, *, with_probe: bool = True) -> dict:
+    """造一个「同步过、探测过」的素材库。"""
+
+    from datetime import datetime, timezone
+
+    from ai_ops.materials.state import MaterialState
+
+    state = MaterialState.load(tmp_path / "materials" / ".state" / "state.json")
+    inbox = tmp_path / "materials" / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    # 真文件，让 vlog 能编
+    import subprocess
+
+    import shutil as _sh
+
+    ffmpeg = _sh.which("ffmpeg")
+    for index, (hour, kind) in enumerate([(9, "image"), (18, "image"), (10, "video")], start=1):
+        if kind == "image":
+            path = inbox / f"{index}.jpg"
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=200x300:duration=1",
+                    "-frames:v",
+                    "1",
+                    str(path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            path = inbox / f"{index}.mp4"
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=200x300:rate=10:duration=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(path),
+                ],
+                check=True,
+                capture_output=True,
+            )
+        state.records[str(index)] = {
+            "local_path": str(path),
+            "kind": kind,
+            "path": f"/ai-ops-auto/inbox/photos/{index}",
+            "taken_at": int(datetime(2024, 5, 1, hour, tzinfo=timezone.utc).timestamp())
+            if with_probe
+            else None,
+            "taken_at_source": "exif" if with_probe else "none",
+            "uploaded_at": int(datetime(2024, 5, 2, 22, tzinfo=timezone.utc).timestamp()),
+        }
+    state.save()
+    return state.records
+
+
+def test_volumes_reads_the_same_state_as_sync(patched_settings, tmp_path, monkeypatch):
+    """sync / status / vlog 必须读同一个状态文件（曾出现 state.json vs records.json）。"""
+
+    patched_settings()
+    _seed_state(tmp_path)
+    result = runner.invoke(cli.app, ["materials", "volumes", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["volumes"][0]["day"] == "2024-05-01"
+    assert payload["volumes"][0]["count"] == 3
+
+
+@pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="需要 ffmpeg")
+def test_vlog_command_produces_mp4_in_workspace(patched_settings, tmp_path):
+    patched_settings()
+    _seed_state(tmp_path)
+    result = runner.invoke(cli.app, ["materials", "vlog", "--day", "2024-05-01", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = _json_from_output(result.output)
+    out = Path(payload["vlogs"][0]["output_path"])
+    assert out.exists() and out.suffix == ".mp4"
+    assert out.parent.name == "workspace", "成片只能落 workspace/"
+    assert payload["vlogs"][0]["segments"] == 3
+
+
+def test_vlog_without_that_day_fails_with_clear_message(patched_settings, tmp_path):
+    patched_settings()
+    _seed_state(tmp_path)
+    result = runner.invoke(cli.app, ["materials", "vlog", "--day", "2020-01-01"])
+    assert result.exit_code == 2
+    assert "没有素材" in result.output
+    assert "Usage:" not in result.output
+
+
+def test_vlog_rejects_bad_date(patched_settings, tmp_path):
+    patched_settings()
+    _seed_state(tmp_path)
+    result = runner.invoke(cli.app, ["materials", "vlog", "--day", "5/1"])
+    assert result.exit_code == 2
+    assert "YYYY-MM-DD" in result.output
