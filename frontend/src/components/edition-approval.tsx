@@ -1,3 +1,4 @@
+import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { useSearchParams } from "react-router-dom"
 import { useEffect, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -100,8 +101,8 @@ export function EditionApproval({ article, issue, plan }: { article: ArticleDeta
   const reviewControls = <>
       {!!id && <>
         {!plan && <><Label htmlFor="edition-request">审批记录</Label>
-        <select id="edition-request" className="block w-full rounded border bg-background p-2" value={id} onChange={e => { setSelected(e.target.value); setReview(null) }}>
-          {requests.data?.map(r => <option key={r.id} value={r.id}>#{r.id} · {planLabels[r.state] ?? r.state}</option>)}</select></>}
+        <FieldSelect id="edition-request" value={id} onValueChange={value => { setSelected(value); setReview(null) }}>
+          {requests.data?.map(r => <SelectItem key={r.id} value={r.id}>#{r.id} · {planLabels[r.state] ?? r.state}</SelectItem>)}</FieldSelect></>}
         <Label htmlFor="edition-reviewer">审核人令牌</Label><Input id="edition-reviewer" type="password" autoComplete="off" value={reviewer} onChange={e => { setReviewer(e.target.value); setReview(null) }}/>
         <Button variant="outline" disabled={!reviewer || read.isPending} onClick={() => read.mutate()}>查看送审全文</Button>
       </>}
@@ -139,9 +140,9 @@ export function EditionApproval({ article, issue, plan }: { article: ArticleDeta
       <QueryError error={requests.error || accounts.error || read.error || decide.error || schedule.error || download.error}/></aside></div>
   }
   return <><div className="mt-3 space-y-2"><Label htmlFor="export-destination">素材交付账号</Label>
-    <select id="export-destination" className="rounded border bg-background p-2" value={destination} onChange={e=>setDestination(e.target.value)}>
-      <option value="">选择目标账号</option>{accounts.data?.filter(a=>article.target_platforms.includes(a.platform)).map(a=>
-      <option key={a.id} value={a.id}>{a.nickname} · {a.profile?.platform_identifier || a.profile?.external_account_id || "#"+a.id}</option>)}</select>
+    <FieldSelect id="export-destination" value={destination || "none"} onValueChange={value => setDestination(value === "none" ? "" : value)}>
+      <SelectItem value="none">选择目标账号</SelectItem>{accounts.data?.filter(a=>article.target_platforms.includes(a.platform)).map(a=>
+      <SelectItem key={a.id} value={String(a.id)}>{a.nickname} · {a.profile?.platform_identifier || a.profile?.external_account_id || "#"+a.id}</SelectItem>)}</FieldSelect>
     <Button variant="outline" disabled={!destination || delivery.isPending} onClick={()=>delivery.mutate()}>按账号导出素材包</Button>
     {delivery.isSuccess && <p role="status">已记录本地导出</p>}<QueryError error={delivery.error}/></div>
     <details open={params.has("review") || undefined} className="mt-4 border-t pt-3"><summary className="cursor-pointer font-medium">发布审批</summary>

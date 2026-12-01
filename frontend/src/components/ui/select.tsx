@@ -169,7 +169,24 @@ function SelectScrollDownButton({
   )
 }
 
+type FieldSelectProps = Pick<React.ComponentProps<typeof Select>, "value" | "defaultValue" | "onValueChange" | "required" | "disabled" | "children"> & {
+  id?: string
+  label?: string
+  placeholder?: string
+  compact?: boolean
+}
+
+function FieldSelect({ id, label, placeholder, compact, children, ...props }: FieldSelectProps) {
+  return <Select {...props}>
+    <SelectTrigger id={id} aria-label={label} className={compact ? "field-select compact" : "field-select"}>
+      <SelectValue placeholder={placeholder}/>
+    </SelectTrigger>
+    <SelectContent className="field-select-options">{children}</SelectContent>
+  </Select>
+}
+
 export {
+  FieldSelect,
   Select,
   SelectContent,
   SelectGroup,

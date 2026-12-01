@@ -1,3 +1,4 @@
+import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router-dom"
@@ -44,8 +45,8 @@ export function JobEvidencePanel({ id, revision }: { id: number; revision?: stri
           {w.collected_at && " · "+new Date(w.collected_at+"Z").toLocaleString()}</div>}</li>)}</ul>
       <details><summary className="cursor-pointer">登记人工核对</summary><form className="mt-3 max-w-xl space-y-2"
         onSubmit={e => { e.preventDefault(); save.mutate() }}>
-        <Label htmlFor="visibility">平台状态</Label><select id="visibility" className="block rounded border bg-background p-2" value={visibility} onChange={e => setVisibility(e.target.value)}>
-          {["unconfirmed", "draft", "in_review", "public", "rejected"].map(s => <option key={s} value={s}>{evidenceLabels[s]}</option>)}</select>
+        <Label htmlFor="visibility">平台状态</Label><FieldSelect id="visibility" value={visibility} onValueChange={setVisibility}>
+          {["unconfirmed", "draft", "in_review", "public", "rejected"].map(s => <SelectItem key={s} value={s}>{evidenceLabels[s]}</SelectItem>)}</FieldSelect>
         <Label htmlFor="observed-id">核对到的作品 ID</Label><Input id="observed-id" value={postId} onChange={e => setPostId(e.target.value)}/>
         <Label htmlFor="observed-url">作品链接</Label><Input id="observed-url" type="url" value={url} onChange={e => setUrl(e.target.value)}/>
         <Label htmlFor="evidence-note">核对依据</Label><Textarea id="evidence-note" required maxLength={2000} value={note} onChange={e => setNote(e.target.value)}/>
@@ -53,8 +54,8 @@ export function JobEvidencePanel({ id, revision }: { id: number; revision?: stri
       {report.observations.map(o => <div key={o.id} className="border-l-2 pl-3">
         <p>{o.checked_at.replace("T", " ")} UTC · {evidenceLabels[o.visibility]} · {o.post_id || o.url}</p><p>{o.evidence}</p></div>)}
       <details><summary className="cursor-pointer">同账号复盘</summary><div className="mt-2 space-y-2">
-        <select aria-label="复盘观察窗口" className="rounded border bg-background p-2" value={seconds} onChange={e => setSeconds(Number(e.target.value))}>
-          {Object.entries(windows).map(([s, name]) => <option key={s} value={s}>{name}</option>)}</select>
+        <FieldSelect label="复盘观察窗口" value={String(seconds)} onValueChange={value => setSeconds(Number(value))}>
+          {Object.entries(windows).map(([s, name]) => <SelectItem key={s} value={s}>{name}</SelectItem>)}</FieldSelect>
         {comparison.data?.entries?.map(row => <p key={row.job}><Link className="underline" to={"/articles/" + row.article}>{row.title}</Link>
           {" · 作品 " + row.post_id + " · 阅读 " + row.views + " · 评论 " + row.comments}</p>)}
         <p>{comparison.data?.reason || comparison.data?.hypothesis}</p></div></details>

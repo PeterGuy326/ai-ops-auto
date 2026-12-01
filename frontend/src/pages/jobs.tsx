@@ -1,3 +1,4 @@
+import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { useSearchParams } from "react-router-dom"
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -47,8 +48,8 @@ export default function Jobs() {
 
   const exported = exports.data?.filter(r=>!account || r.account_id===Number(account)) ?? []
   return <><div className="page-heading"><div><h1>发布记录</h1><p className="subtitle">{currentTopic?.name ?? "全部项目"} · 平台回执和指标</p></div>
-    <select className="select-control" aria-label="按账号查看" value={account} onChange={e=>{setAccount(e.target.value);setDetail(null)}}>
-      <option value="">全部账号</option>{accounts.data?.map(a=><option value={a.id} key={a.id}>{accountName(a.id)}</option>)}</select></div>
+    <FieldSelect compact label="按账号查看" value={account || "all"} onValueChange={value => { setAccount(value === "all" ? "" : value); setDetail(null) }}>
+      <SelectItem value="all">全部账号</SelectItem>{accounts.data?.map(a=><SelectItem value={String(a.id)} key={a.id}>{accountName(a.id)}</SelectItem>)}</FieldSelect></div>
     <QueryError error={error ?? exports.error ?? accounts.error ?? runMut.error ?? collectMut.error}/>
     <section className="panel"><div className="panel-heading"><h2>发布结果</h2><span className="meta">{visible?.length ?? 0} 条任务</span></div>
       <div className="record-list">{visible?.map(j=><div className="record-item result-row" key={j.id}><button className="record-open" onClick={()=>setDetail(j.id)}>
@@ -59,7 +60,8 @@ export default function Jobs() {
           <Button variant="outline" size="sm" onClick={()=>setDetail(j.id)}>核对与复盘</Button>
           <Button variant="ghost" size="sm" aria-label={"运行任务 "+j.id} title="运行任务" disabled={runMut.isPending || !["pending","retrying"].includes(j.status)} onClick={()=>runMut.mutate(j.id)}><Play size={16}/></Button>
           <Button variant="ghost" size="sm" aria-label={"采集指标 "+j.id} title="采集指标" disabled={collectMut.isPending} onClick={()=>collectMut.mutate(j.id)}><RefreshCw size={16}/></Button>
-        </div></div>)}</div>{!visible?.length && <p className="empty">{isLoading?"正在载入…":"没有符合条件的发布任务。"}</p>}</section>
+        </div></div>)}</div>{!visible?.length && <div className="menu-empty"><FileText aria-hidden="true"/><h2>{isLoading ? "正在载入…" : account ? "这个账号暂无发布任务" : "暂无发布任务"}</h2>
+        {!isLoading && (account ? <Button variant="outline" size="sm" onClick={()=>setAccount("")}>查看全部账号</Button> : <p>发布任务建立后，可在这里核对回执和作品指标。</p>)}</div>}</section>
     {exported.length>0 && <section className="panel recent-panel"><div className="panel-heading"><h2>本地导出</h2></div><div className="record-list">{exported.map(r=><div key={r.id} className="record-item"><div><strong>{r.title}</strong><small>{accountName(r.account_id)} · {localTime(r.created_at).toLocaleString("zh-CN")} · 稿件版本 {r.version}</small></div></div>)}</div></section>}
     <Dialog open={!!selectedJob} onOpenChange={next=>{if(!next)setDetail(null)}}><DialogContent className="studio-dialog" aria-describedby={undefined}><DialogTitle>核对与复盘</DialogTitle>
       {selectedJob && <JobEvidencePanel key={selectedJob.id} id={selectedJob.id} revision={[selectedJob.status,selectedJob.attempts,selectedJob.finished_at,selectedJob.visibility].join("/")}/>}</DialogContent></Dialog>

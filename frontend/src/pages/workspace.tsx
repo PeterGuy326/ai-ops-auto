@@ -24,7 +24,7 @@ export default function Workspace() {
   const suffix = "?topic="+project.id
   const detail = (id:number)=>"/articles/"+id+suffix
   const compose = <Dialog><DialogTrigger asChild><button className="btn primary"><Plus/>新建稿件</button></DialogTrigger><DialogContent className="studio-dialog" aria-describedby={undefined}><DialogTitle>新建稿件</DialogTitle><ManuscriptForm topics={[project]} topicId={project.id}/></DialogContent></Dialog>
-  return <><div className="page-heading"><div><h1>工作台</h1><p className="subtitle">{new Date().toLocaleDateString("zh-CN",{month:"long",day:"numeric",weekday:"long"})}</p></div><div className="actions"><Link className="btn" to={"/accounts"+suffix}><Users/>账号管理</Link>{compose}</div></div>
+  return <><div className="page-heading"><div><h1>工作台</h1><p className="subtitle">{new Date().toLocaleDateString("zh-CN",{month:"long",day:"numeric",weekday:"long"})}</p></div><div className="actions"><Link className="btn" to={"/accounts"+suffix}><Users/>账号管理</Link>{feature && compose}</div></div>
     <QueryError error={articles.error || jobs.error}/><div className="featured-grid"><section className={"cover "+(feature && hasCover(feature)?"has-photo":"")}>
       {feature && hasCover(feature) && <ArticleCover priority id={feature.id} version={feature.updated_at} title={feature.title} className="cover-photo"/>}
       <div className="cover-copy"><div className="cover-caption"><Pencil/>{feature ? feature.status==="draft" && !feature.extra?.platform_archive ? "继续创作" : "最近稿件" : project.name}</div>

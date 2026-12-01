@@ -1,3 +1,4 @@
+import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -49,8 +50,8 @@ function Master({ article, state, update, voices }: WorkProps & { voices: Writin
       <div className="divider"/><h3 className="small-heading">编辑规则</h3><p className="meta whitespace-pre-wrap">{profile.rules}</p></div>}
     {article.status === "draft" && (voices.length ? <div className="flex flex-wrap items-end gap-2">
       <div className="space-y-1"><Label htmlFor="polish-voice">文风版本</Label>
-        <select id="polish-voice" className="block rounded-md border bg-background p-2" value={voice} onChange={e => choose(e.target.value)}>
-          {voices.map(v => <option key={v.version} value={v.version}>{v.name} · {v.version.slice(0, 8)}</option>)}</select></div>
+        <FieldSelect id="polish-voice" value={voice} onValueChange={choose}>
+          {voices.map(v => <SelectItem key={v.version} value={v.version}>{v.name} · {v.version.slice(0, 8)}</SelectItem>)}</FieldSelect></div>
       <Button variant="outline" disabled={!article.body.trim() || busy || !!state.proposal && state.proposal.source.body === article.body && state.proposal.source.title === article.title && state.proposal.voice === voice}
         onClick={() => polish.mutate()}>{polish.isPending ? "正在润色…" : "按我的文风润色"}</Button>
     </div> : <Link to={"/articles?topic="+article.topic_id} className="text-sm underline">到文章库建立个人文风档案</Link>)}
@@ -93,9 +94,12 @@ function EditionSource({ article, state, update }: WorkProps) {
     {" · 定稿 " + parent.revision.slice(0, 8) + " · 文风 " + (parent.voice?.slice(0, 8) ?? "手动定稿")}</p>
     {images.length > 0 && article.status === "draft" && <fieldset className="space-y-1"><legend>本版配图</legend>
       <Label htmlFor="edition-cover">封面（排在素材包第一张）</Label>
-      <select id="edition-cover" value={ids[0] ?? ""} onChange={e => {const id=Number(e.target.value); setIds([id,...ids.filter(i => i!==id)])}}>
-        <option disabled value="">选择封面</option>{images.map(a => <option key={a.id} value={a.id}>{a.meta?.name || "图片 #"+a.id}</option>)}
-      </select>{images.map(a => <label key={a.id} className="flex gap-2">
+      <FieldSelect id="edition-cover" value={String(ids[0] ?? "")} placeholder="选择封面" onValueChange={value => {
+        const id = Number(value)
+        setIds([id, ...ids.filter(item => item !== id)])
+      }}>
+        {images.map(a => <SelectItem key={a.id} value={String(a.id)}>{a.meta?.name || "图片 #"+a.id}</SelectItem>)}
+      </FieldSelect>{images.map(a => <label key={a.id} className="flex gap-2">
       <input type="checkbox" checked={ids.includes(a.id)} onChange={e => setIds(e.target.checked ? [...ids, a.id] : ids.filter(i => i !== a.id))}/>
       {a.meta?.name || a.local_path.split(/[\\/]/).pop()}</label>)}<Button variant="outline" disabled={save.isPending} onClick={() => save.mutate()}>保存配图</Button></fieldset>}
     <QueryError error={master.error || save.error}/><EditionApproval article={article} issue={state.approval_issue}/></div>

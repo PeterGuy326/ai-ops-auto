@@ -1,3 +1,4 @@
+import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { Plus, SlidersHorizontal } from "lucide-react"
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { useState } from "react"
@@ -44,10 +45,10 @@ function VoiceForm({ articles, voices, topicId }: { topicId: number; articles: A
   }
   return <fieldset disabled={busy} className="space-y-3">
     <Label htmlFor="voice-version">已有文风</Label>
-    <select id="voice-version" defaultValue="" className="block w-full rounded-md border bg-background p-2" onChange={e => loadVoice(e.target.value)}>
-      <option value="">从代表作建立新档案</option>
-      {voices.map(v => <option key={v.version} value={v.version}>{v.name} · {v.version.slice(0, 8)}</option>)}
-    </select>
+    <FieldSelect id="voice-version" defaultValue="new" onValueChange={v => loadVoice(v === "new" ? "" : v)}>
+      <SelectItem value="new">从代表作建立新档案</SelectItem>
+      {voices.map(v => <SelectItem key={v.version} value={v.version}>{v.name} · {v.version.slice(0, 8)}</SelectItem>)}
+    </FieldSelect>
     <Label htmlFor="voice-files">代表作全文（共 3～5 篇，支持 Markdown 和 TXT）</Label>
     <Input key={inputKey} id="voice-files" type="file" multiple accept=".md,.txt,.markdown" onChange={e => {
       setFiles(Array.from(e.target.files ?? [])); resetSources()
@@ -83,9 +84,9 @@ export function ManuscriptForm({ topics, topicId }: { topics: Topic[]; topicId?:
   })
   return <form className="space-y-3" onSubmit={e => { e.preventDefault(); save.mutate() }}>
     <Label htmlFor="manuscript-topic">所属专题</Label>
-    <select className="block w-full rounded-md border bg-background p-2" id="manuscript-topic" required value={topic} onChange={e => setTopic(e.target.value)}>
-      <option value="">选择专题</option>{topics.filter(t => !topicId || t.id === topicId).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-    </select>
+    <FieldSelect id="manuscript-topic" required value={topic} placeholder="选择专题" onValueChange={setTopic}>
+      {topics.filter(t => !topicId || t.id === topicId).map(t => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}
+    </FieldSelect>
     <Label htmlFor="manuscript-title">原稿标题</Label><Input id="manuscript-title" required maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
     <Label htmlFor="manuscript-body">原稿全文</Label><Textarea id="manuscript-body" required rows={8} value={body} onChange={e => setBody(e.target.value)}/>
     <Button disabled={!topic || !title.trim() || !body.trim() || save.isPending}>保存原稿</Button>
