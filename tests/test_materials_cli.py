@@ -274,8 +274,16 @@ def test_init_dirs_creates_pan_tree_top_down(patched_settings, monkeypatch, tmp_
 # ============== volumes / vlog ==============
 
 
+def _have_ffmpeg() -> bool:
+    return __import__("shutil").which("ffmpeg") is not None
+
+
 def _seed_state(tmp_path: Path, *, with_probe: bool = True) -> dict:
-    """造一个「同步过、探测过」的素材库。"""
+    """造一个「同步过、探测过」的素材库。
+
+    CI 上**没有 ffmpeg**，所以素材用占位字节；volumes / 报错路径不需要真解码。
+    要真出片的那条测试用 `_require_ffmpeg` 跳过。
+    """
 
     from datetime import datetime, timezone
 
@@ -284,12 +292,34 @@ def _seed_state(tmp_path: Path, *, with_probe: bool = True) -> dict:
     state = MaterialState.load(tmp_path / "materials" / ".state" / "state.json")
     inbox = tmp_path / "materials" / "inbox"
     inbox.mkdir(parents=True, exist_ok=True)
-    # 真文件，让 vlog 能编
     import subprocess
 
     import shutil as _sh
 
     ffmpeg = _sh.which("ffmpeg")
+
+    if ffmpeg is None:
+        # 无 ffmpeg 环境：只造路径和记录，够 volumes / 参数校验用
+        records = {}
+        for index, (hour, kind) in enumerate([(9, "image"), (18, "image"), (10, "video")], start=1):
+            suffix = ".jpg" if kind == "image" else ".mp4"
+            path = inbox / f"{index}{suffix}"
+            path.write_bytes(b"placeholder")
+            records[str(index)] = (path, hour, kind)
+        for fs_id, (path, hour, kind) in records.items():
+            state.records[fs_id] = {
+                "local_path": str(path),
+                "kind": kind,
+                "path": f"/ai-ops-auto/inbox/photos/{fs_id}",
+                "taken_at": int(datetime(2024, 5, 1, hour, tzinfo=timezone.utc).timestamp())
+                if with_probe
+                else None,
+                "taken_at_source": "exif" if with_probe else "none",
+                "uploaded_at": int(datetime(2024, 5, 2, 22, tzinfo=timezone.utc).timestamp()),
+            }
+        state.save()
+        return state.records
+
     for index, (hour, kind) in enumerate([(9, "image"), (18, "image"), (10, "video")], start=1):
         if kind == "image":
             path = inbox / f"{index}.jpg"
@@ -359,7 +389,7 @@ def test_volumes_reads_the_same_state_as_sync(patched_settings, tmp_path, monkey
     assert payload["volumes"][0]["count"] == 3
 
 
-@pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="需要 ffmpeg")
+@pytest.mark.skipif(not _have_ffmpeg(), reason="需要 ffmpeg")
 def test_vlog_command_produces_mp4_in_workspace(patched_settings, tmp_path):
     patched_settings()
     _seed_state(tmp_path)
