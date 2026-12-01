@@ -563,6 +563,8 @@ class Settings(BaseSettings):
     # 不列全局扫描：应用默认只对 /apps/{应用名} 有权限，其余目录必须在控制台追加目录授权。
     baidu_pan_source_dirs: str = ""
     baidu_pan_app_reviewed: bool = False
+    # 网盘里的「干净空间」根目录；同步目录必须落在它下面（SyncConfig 会校验）。
+    baidu_pan_material_root: str = "/ai-ops-auto"
 
     # Manual Agent metrics reads run outside the database transaction.  Bound
     # them below a durable operation lease so cancellation/crash recovery can

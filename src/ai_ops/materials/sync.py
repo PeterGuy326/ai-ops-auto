@@ -33,18 +33,41 @@ class PanClient(Protocol):
     def download(self, dlink: str, target: Path, *, offset: int = 0): ...
 
 
+# 本地素材区的三层（网盘只往 INBOX 落，绝不碰另两层）。
+INBOX = "inbox"
+WORKSPACE = "workspace"
+ARCHIVE = "archive"
+RESERVED_DIRS = ("_staging", "_quarantine", ".state")
+
+# 网盘的「干净空间」根目录。所有同步目录都必须落在它下面。
+DEFAULT_MATERIAL_ROOT = "/ai-ops-auto"
+
+
 @dataclass(frozen=True)
 class SyncConfig:
     source_dirs: list[str]
     materials_dir: Path
     download_workers: int = 2
+    material_root: str = DEFAULT_MATERIAL_ROOT
 
     def __post_init__(self) -> None:
         if not self.source_dirs:
             raise ValueError("source_dirs must not be empty (refusing to scan the whole disk)")
+        root = self.material_root.rstrip("/") or "/"
         for directory in self.source_dirs:
             if not directory.startswith("/"):
                 raise ValueError(f"source dir must be an absolute netdisk path: {directory!r}")
+            # 干净空间的硬保证：不允许把网盘根目录 / 个人文件目录整个拉进来。
+            # 只认 /ai-ops-auto 及其子目录；/DCIM、/ 这类会在授权层就撞 20011。
+            if root != "/" and not (directory == root or directory.startswith(root + "/")):
+                raise ValueError(
+                    f"source dir {directory!r} is outside the material root {root!r}; "
+                    "only subdirectories of the dedicated material tree may be synced"
+                )
+
+    @property
+    def inbox(self) -> Path:
+        return self.materials_dir / INBOX
 
 
 @dataclass
@@ -93,8 +116,12 @@ def _quarantine(materials_dir: Path, fs_id: str) -> Path:
 
 
 def _final_path(materials_dir: Path, file: RemoteFile, kind: str) -> Path:
+    """网盘素材只落 inbox/，按上传月份分桶、按 fs_id 分目录，原名保留。"""
+
     name = file.filename or f"{file.fs_id}.bin"
-    return materials_dir / month_bucket(file.server_ctime) / f"{int(file.fs_id):010d}" / name
+    return (
+        materials_dir / INBOX / month_bucket(file.server_ctime) / f"{int(file.fs_id):010d}" / name
+    )
 
 
 def sync_materials(

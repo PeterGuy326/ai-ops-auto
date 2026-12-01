@@ -82,6 +82,41 @@ vlog 成片 → 发布流水线（publishing-sop.md）
 返回的是 **SVIP / IoT SVIP 状态与有效期**（`data.has_privilege`、`is_svip`、`end_time`），
 **不含 UID**。`user_id`（UID）的获取路径官方文档里另有接口，落地前先确认并写入 §3 配置。
 
+## 2.5 「干净空间」目录布局（`/ai-ops-auto`）
+
+不自己盖车库，只在网盘里划一块地，**平台只读这一块**：
+
+```text
+百度网盘（/ai-ops-auto）                     本地 data/materials/
+/ai-ops-auto/                                ├── inbox/       ← 平台唯一的落点（只增不改）
+├── inbox/          ← 手机相册备份进这里      │   └── 2023-11/0000000011/a.jpg
+│   ├── photos/     ← 平台只读                ├── workspace/   ← 整理、打标、剪好的成片
+│   └── videos/     ← 平台只读                ├── archive/     ← 出过片的原片（保留不扫）
+├── workspace/      ← 本地成片回传（只写）    ├── _staging/    ← 下载中的 .part
+└── archive/        ← 长期归档（只写）        ├── _quarantine/ ← 大小对不上的
+                                              └── .state/      ← fs_id / token（0600）
+```
+
+**三道硬约束**（都在代码里，不靠人记）：
+
+1. `SyncConfig` 拒绝 `/ai-ops-auto` 以外的同步目录——写错成 `/DCIM` 或 `/` 会直接 ValueError，
+   不会悄悄把整个网盘拉下来。
+2. 同步只写 `inbox/`；`workspace/`（剪辑草稿）和 `archive/` 永远不会被同步碰。
+3. `BaiduPanClient` 的写能力只有 `create_folder` 一个，且只建空目录；有测试钉死写方法集合。
+
+**一次性建目录**：
+
+```bash
+BAIDU_PAN_APP_KEY=... BAIDU_PAN_SECRET_KEY=... ai-ops materials auth   # 先授权
+ai-ops materials init-dirs                                            # 网盘 6 个 + 本地 3 个
+```
+
+`init-dirs` 自顶向下建（create 要求父目录已存在），重复执行安全（`rtype=1`，已存在返回 -8 视为成功）。
+只想先建本地：`init-dirs --local-only`。
+
+**在网盘 App 里要你手动做的一步**：把手机「相册自动备份」的目标设成 `/ai-ops-auto/inbox/photos`
+（照片）和 `/ai-ops-auto/inbox/videos`（视频）。这一步是手机端的事，API 做不了。
+
 ## 3. 一次性配置（只有作者能做，做完就再也不碰）
 
 前置：百度账号完成实名认证（个人/企业均可）、在[控制台](https://pan.baidu.com/union/console/applist)
@@ -196,7 +231,7 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 
 ## 6. 素材库与自动剪辑
 
-- 落盘：`data/materials/<yyyy-mm>/<fs_id>/<原文件名>`（`yyyy-mm` 取 `server_ctime`），只本地、gitignore。
+- 落盘：`data/materials/inbox/<yyyy-mm>/<fs_id>/<原文件名>`（`yyyy-mm` 取 `server_ctime`），只本地、gitignore。
 - 每条素材记：`fs_id`、源路径、大小、拍摄时间（本地读）、时长、宽高、来源=`baidu_pan`、
   同步时间、对应的 vlog 项目（可为空）。
 - 拍摄时间/地点在**下载后本地读**（§2.1 已说明 API 不返回 EXIF），按天聚合后才能做「一天一卷」。
@@ -249,7 +284,8 @@ BAIDU_PAN_SOURCE_DIRS=        # 要同步的相册目录白名单，逗号分隔
 
 ```text
 src/ai_ops/materials/
-├── baidu_pan.py     # HTTP 层：设备码授权、imagelist/videolist/recentlist、dlink、断点下载
+├── baidu_pan.py     # HTTP 层：设备码授权、imagelist/videolist/recentlist、dlink、断点下载、create_folder
+├── layout.py        # 「干净空间」布局：网盘 /ai-ops-auto 六目录 + 本地三层
 ├── credentials.py   # refresh_token → data/materials/.state/baidu_pan.token.json（0600）
 ├── state.py         # fs_id 去重集合 + 每条素材记录 + 频控窗口（原子落盘）
 ├── sync.py          # 一次同步的编排：目录隔离、频控即停、大小校验、断点续传
@@ -259,6 +295,7 @@ src/ai_ops/materials/
 | 命令 | 干什么 | 退出码 |
 |---|---|---|
 | `ai-ops materials auth` | 设备码授权：打印扫码链接 + 用户码，成功后写 refresh_token | 0 / 1 / 2 |
+| `ai-ops materials init-dirs [--local-only]` | 建 `/ai-ops-auto/{inbox/{photos,videos},workspace,archive}` + 本地三层 | 0 / 2 |
 | `ai-ops materials status [--json]` | 已同步条数、是否在频控窗口、配额档位、同步目录 | 0 |
 | `ai-ops materials list [--path P] [--json]` | **只列不下载**，用来验证目录授权通没通 | 0；20011 → 2；频控 → 3 |
 | `ai-ops materials sync [--dry-run] [--json]` | 拉增量 → 下载到 `data/materials/` → 登记 | 0；全失败 → 1；频控 → 0 且报告 `stopped_early` |
@@ -269,7 +306,7 @@ src/ai_ops/materials/
 data/materials/
 ├── .state/state.json                      # fs_id 去重 + 记录 + 频控窗口
 ├── .state/baidu_pan.token.json            # 0600，不进 .env
-├── 2023-11/0000000011/a.jpg               # 按 server_ctime 分月，按 fs_id 分目录
+├── inbox/2023-11/0000000011/a.jpg         # 按 server_ctime 分月，按 fs_id 分目录
 ├── _staging/000000000012.part             # 下载中（断点续传）
 └── _quarantine/000000000013.part          # 大小对不上，人工看
 ```
