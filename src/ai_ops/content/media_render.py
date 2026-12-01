@@ -51,14 +51,14 @@ def _input(path):
     ]
 
 
-def _title_card(target, title):
+def title_card(target, title, *, image_format=None):
     image = Image.new("RGB", (960, 540), "#18362e")
     draw = ImageDraw.Draw(image)
     face = font(46, True)
     wrapped = lines(title, face, 820)[:6]
     for i, text in enumerate(wrapped):
         draw.text((66, (540 - 62 * len(wrapped)) // 2 + i * 62), text, font=face, fill="white")
-    image.save(target)
+    image.save(target, format=image_format)
 
 
 def render(
@@ -123,7 +123,7 @@ def render(
     if medium == "video":
         visual = visual or (work / "title.png")
         if not visual.exists():
-            _title_card(visual, title)
+            title_card(visual, title)
         index = 2 if background else 1
         if visual.suffix in (".jpg", ".jpeg", ".png", ".webp"):
             args += ["-loop", "1", "-framerate", "24"]

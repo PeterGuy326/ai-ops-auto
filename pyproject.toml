@@ -47,6 +47,7 @@ dependencies = [
     "markdown==3.10.3",
     # 图片反指纹处理（asset_processor：EXIF/微裁剪/微旋转/调色）
     "Pillow>=10",
+    "PyYAML>=6",
     # FastAPI Jinja2Templates 渲染 /ui/* 页面（api/main.py 直接 import）
     "jinja2>=3",
 ]

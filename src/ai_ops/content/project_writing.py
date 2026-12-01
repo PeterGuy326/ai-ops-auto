@@ -1,6 +1,6 @@
 """Project-scoped writing settings shared by the editor and Agent clients."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy.orm import Session
@@ -18,6 +18,7 @@ class WritingSettings(BaseModel):
     )
     instructions: str = Field(default="", max_length=20000)
     roles: str = Field(default="", max_length=4000)
+    writing_agent: Literal["codex_cli"] | None = None
     default_voice: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
 
     @field_validator("columns")
@@ -29,13 +30,25 @@ class WritingSettings(BaseModel):
 def writing_context(db: Session, topic_id: int) -> dict:
     row = db.get(ProjectWritingProfile, topic_id)
     if row is not None:
-        return WritingSettings.model_validate(row.settings).model_dump()
+        return WritingSettings.model_validate(row.settings).model_dump(exclude={"writing_agent"})
     topic = db.get(Topic, topic_id)
     if topic is None:
         raise LookupError("项目不存在")
     persona = topic.persona or {}
     audience = persona.get("audience") if isinstance(persona, dict) else None
-    return WritingSettings(audience=audience[:2000] if isinstance(audience, str) else "").model_dump()
+    return WritingSettings(audience=audience[:2000] if isinstance(audience, str) else "").model_dump(exclude={"writing_agent"})
+
+
+def writing_agent(db: Session, topic_id: int):
+    row = db.get(ProjectWritingProfile, topic_id)
+    return row.settings.get("writing_agent") if row else None
+
+
+def project_model_options(db: Session, topic_id: int) -> dict:
+    if writing_agent(db, topic_id) == "codex_cli":
+        from .codex_voice import CodexVoiceDriver
+        return {"driver": CodexVoiceDriver()}
+    return {}
 
 
 def default_voice(db: Session, topic_id: int, context: dict) -> WritingVoice | None:

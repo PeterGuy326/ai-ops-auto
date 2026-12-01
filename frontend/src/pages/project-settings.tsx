@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { QueryError } from "@/components/query-error"
 import { AgentConnections } from "@/components/agent-connections"
-import { CreateProjectForm, ProjectWritingPanel } from "@/components/project-writing-settings"
+import { CreateProjectForm, LocalAgentPanel, ProjectWritingPanel } from "@/components/project-writing-settings"
 
 export default function ProjectSettings() {
   const {topicId, setTopicId} = useTopicFilter()
@@ -54,6 +54,7 @@ function SettingsForProject({topicId, setTopicId}: ReturnType<typeof useTopicFil
         <Link className="settings-details" to={`/news?topic=${project.id}&section=team`}>配置项目协作与 GitHub<ArrowUpRight size={15}/></Link>
       </section>
       <ProjectWritingPanel key={"writing:"+project.id} topicId={project.id}/>
+      <LocalAgentPanel topicId={project.id}/>
       <AgentConnections key={"agent:"+project.id} topicId={project.id}/>
       <section className="panel settings-section">
         <header><Inbox aria-hidden="true"/><h2>旧数据认领</h2></header>

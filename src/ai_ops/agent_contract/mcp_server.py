@@ -27,6 +27,7 @@ from ai_ops import __version__
 
 from .client import AgentContractClient, ClientError, DEFAULT_AGENT_API_URL
 from . import creation_schemas as creation
+from .digest import canonical_sha256
 from .schemas import (
     MAX_CONTRACT_REQUEST_BODY_BYTES,
     ApprovalResponse,
@@ -49,6 +50,7 @@ TOKEN_ENV = "AI_OPS_TOKEN"
 URL_ENV = "AI_OPS_URL"
 MODEL_TOOLS_ENV = "AI_OPS_MCP_WORKSPACE_MODEL"
 MODEL_TOOL_SCOPES = {"generate_draft": "content:stage", "optimize_draft": "creator:revise"}
+PUBLICATION_TOOLS = {"list_publication_accounts", "publish_wechat_article", "get_publication_status"}
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,7 @@ class RemoteCreatorContext:
     origin: str
     scopes: frozenset[str]
     invoke: Callable
-    invoke_model: Callable
+    invoke_async: Callable
 
 
 remote_context: ContextVar[RemoteCreatorContext | None] = ContextVar("remote_creator", default=None)
@@ -163,7 +165,27 @@ class _OptimizeInput(_StrictToolInput):
     idempotency_key: IdempotencyKey
 
 
+class _ArticleFileInput(_StrictToolInput):
+    request: creation.ArticleFileRequest
+
+
+class _AccountsInput(_StrictToolInput):
+    request: creation.ProjectRequest
+
+
+class _WechatPublishInput(_StrictToolInput):
+    request: creation.PublishWechatRequest
+
+
+class _PublicationStatusInput(_StrictToolInput):
+    request: creation.PublicationLookup
+
+
 _TOOL_INPUT_TYPES: dict[str, type[_StrictToolInput]] = {
+    "import_article_file": _ArticleFileInput,
+    "list_publication_accounts": _AccountsInput,
+    "publish_wechat_article": _WechatPublishInput,
+    "get_publication_status": _PublicationStatusInput,
     "generate_draft": _GenerateInput,
     "optimize_draft": _OptimizeInput,
     "list_projects": _StrictToolInput,
@@ -181,6 +203,10 @@ _TOOL_INPUT_TYPES: dict[str, type[_StrictToolInput]] = {
 }
 
 _TOOL_RESPONSE_TYPES: dict[str, type[BaseModel]] = {
+    "import_article_file": creation.CreatedDraft,
+    "list_publication_accounts": creation.WechatAccounts,
+    "publish_wechat_article": creation.WechatPublication,
+    "get_publication_status": creation.WechatPublication,
     "generate_draft": creation.CreatedDraft,
     "optimize_draft": creation.RevisionResponse,
     "list_projects": creation.Projects,
@@ -488,6 +514,11 @@ class CreatorMCPServer(AgentMCPServer):
         bound = remote_context.get()
         if self is remote_creator_server and bound is None:
             return False
+        if name == "import_article_file" and bound is not None:
+            return "content:stage" in bound.scopes
+        if name in PUBLICATION_TOOLS:
+            return ("creator:publish_wechat" in bound.scopes if bound is not None
+                    else os.environ.get("AI_OPS_MCP_WECHAT_PUBLISH") == "1")
         if name not in MODEL_TOOL_SCOPES:
             return True
         if bound is not None:
@@ -508,7 +539,10 @@ _creator_settings = dict(
     instructions="Read the project's writing context, write with your current model, and save the complete manuscript. "
                  "For edits read the original and submit numbered paragraph suggestions against its base_version. "
                  "Use workbench model tools only when the author explicitly requests workbench inference. "
-                 "Show the returned edit_url for author review.",
+                 "For an article attachment or a file the author identified, read its full text and pass the "
+                 "filename and unabridged text to import_article_file. Show the returned edit_url. "
+                 "Only on an explicit request to publicly publish, use the named project's WeChat account "
+                 "and the exact saved digest. For an ambiguous account ask which one. Report the receipt.",
 )
 creator_server = CreatorMCPServer(**_creator_settings)
 remote_creator_server = CreatorMCPServer(**_creator_settings)
@@ -565,6 +599,18 @@ def stage_manuscript(request: creation.ManuscriptRequest, idempotency_key: Idemp
 
 
 @creator_tool(annotations=_ADDITIVE_IDEMPOTENT)
+def import_article_file(request: creation.ArticleFileRequest) -> StructuredResult:
+    """Import a user-supplied article file as a draft. Read the attachment or selected local file on the client.
+    Send its basename and complete text (for Word, extract its paragraphs), preserving formatting and the last
+    paragraph. Only call publication separately when the author explicitly asks."""
+    def save(client):
+        key = "file-" + canonical_sha256(request.model_dump())
+        draft = client.import_article_file(request, key)
+        return draft.model_copy(update={"edit_url": _editor_url(draft.content_id)})
+    return _invoke(save, creation.CreatedDraft)
+
+
+@creator_tool(annotations=_ADDITIVE_IDEMPOTENT)
 def propose_revision(request: creation.RevisionRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
     """Submit paragraph replacements for author review, preserving facts. Read the draft again on revision_conflict."""
     def propose(client):
@@ -573,23 +619,26 @@ def propose_revision(request: creation.RevisionRequest, idempotency_key: Idempot
     return _invoke(propose, creation.RevisionResponse)
 
 
-async def _model_tool(name, request, key, response_type):
-    def editor_link(response):
-        article_id = response.content_id if isinstance(response, creation.CreatedDraft) else response.article_id
-        return response.model_copy(update={"edit_url": _editor_url(article_id)})
+async def _async_creator_tool(name, request, key, response_type):
+    def with_links(response):
+        if isinstance(response, (creation.CreatedDraft, creation.RevisionResponse)):
+            article_id = response.content_id if isinstance(response, creation.CreatedDraft) else response.article_id
+            return response.model_copy(update={"edit_url": _editor_url(article_id)})
+        return response
 
     bound = remote_context.get()
     if bound is None:
         def operation(client):
-            return editor_link(getattr(client, name)(request, key))
+            method = getattr(client, name)
+            return with_links(method(request) if key is None else method(request, key))
         return await anyio.to_thread.run_sync(_invoke, operation, response_type)
     # Remote inference is already asynchronous. Do not reserve an SDK worker
     # thread while the provider runs; revocation and other tools need that pool.
     try:
-        response = await bound.invoke_model(name, request, key)
+        response = await bound.invoke_async(name, request, key)
         if not isinstance(response, response_type):
             return _client_failure("invalid_response", "Agent API client returned an invalid contract response")
-        return _result(editor_link(response).model_dump(mode="json"))
+        return _result(with_links(response).model_dump(mode="json"))
     except ClientError as exc:
         return _failure_from_client(exc)
     except Exception:
@@ -599,13 +648,32 @@ async def _model_tool(name, request, key, response_type):
 @creator_tool(annotations=_EXTERNAL_WRITE)
 async def generate_draft(request: creation.GenerateDraftRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
     """On the author's explicit request, use their workbench model and quota to write and save a draft from material."""
-    return await _model_tool("generate_draft", request, idempotency_key, creation.CreatedDraft)
+    return await _async_creator_tool("generate_draft", request, idempotency_key, creation.CreatedDraft)
 
 
 @creator_tool(annotations=_EXTERNAL_WRITE)
 async def optimize_draft(request: creation.OptimizeDraftRequest, idempotency_key: IdempotencyKey) -> StructuredResult:
     """On explicit request, use the workbench model and quota to suggest edits for the author's review."""
-    return await _model_tool("optimize_draft", request, idempotency_key, creation.RevisionResponse)
+    return await _async_creator_tool("optimize_draft", request, idempotency_key, creation.RevisionResponse)
+
+
+@creator_tool(annotations=_READ_ONLY)
+def list_publication_accounts(request: creation.ProjectRequest) -> StructuredResult:
+    """List this project's WeChat accounts and their public-delivery availability."""
+    return _invoke(lambda client: client.list_publication_accounts(request), creation.WechatAccounts)
+
+
+@creator_tool(annotations=_EXTERNAL_WRITE)
+async def publish_wechat_article(request: creation.PublishWechatRequest) -> StructuredResult:
+    """Only on explicit author instruction, publicly publish the saved digest to one named WeChat account, without mass send. Uses a title cover if none is attached."""
+    key = "wechat-" + canonical_sha256(request.model_dump())
+    return await _async_creator_tool("publish_wechat_article", request, key, creation.WechatPublication)
+
+
+@creator_tool(annotations=_READ_ONLY)
+async def get_publication_status(request: creation.PublicationLookup) -> StructuredResult:
+    """Look up the original job and any available WeChat public URL. Never resubmits the article."""
+    return await _async_creator_tool("get_publication_status", request, None, creation.WechatPublication)
 
 
 def main() -> None:

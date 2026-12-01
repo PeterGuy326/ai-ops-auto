@@ -4,6 +4,7 @@ import asyncio
 import os
 from pathlib import Path
 import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 
 from ..runtime.browser_engine import build_subprocess_env
@@ -22,6 +23,33 @@ def command():
             raise ValueError("Codex 启动器不完整，请检查 Node.js 和 @openai/codex 的安装")
         return [node, str(script)]
     return [str(path)]
+
+
+def codex_env():
+    return build_subprocess_env(
+        inject_browser_runtime=False, include_configured_proxy=False, extra_allowlist=("CODEX_HOME",),
+    )
+
+
+def login_status():
+    """Probe the same executable and account as a writing run, without starting inference."""
+    try:
+        args = command()
+    except ValueError as exc:
+        return {"state": "unavailable", "message": str(exc)}
+    try:
+        result = subprocess.run(
+            [*args, "login", "status"], env=codex_env(), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=6, check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "unavailable", "message": "暂时无法检测 Codex，请重新检测"}
+    if result.returncode == 0:
+        return {"state": "ready", "message": "已登录"}
+    if b"not logged in" in result.stdout.lower():
+        return {"state": "signed_out", "message": "尚未登录，请在工作台所在账户运行 codex login"}
+    return {"state": "unavailable", "message": "无法确认登录状态，请检查本机 Codex"}
 
 
 class CodexVoiceDriver:
@@ -57,11 +85,7 @@ class CodexVoiceDriver:
                 *args,
                 cwd=workdir,
                 start_new_session=os.name == "posix",
-                env=build_subprocess_env(
-                    inject_browser_runtime=False,
-                    include_configured_proxy=False,
-                    extra_allowlist=("CODEX_HOME",),
-                ),
+                env=codex_env(),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,

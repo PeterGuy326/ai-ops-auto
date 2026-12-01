@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen } from "lucide-react"
+import { BookOpen, Monitor } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
@@ -9,7 +9,7 @@ import { QueryError } from "@/components/query-error"
 import { api, post, request, type WritingVoice } from "@/lib/api"
 import { profileQuery, type WritingSettings, type WritingSnapshot as Snapshot } from "@/lib/project-writing"
 
-type Method = Partial<Omit<WritingSettings, "default_voice">> & { voice?: { name: string; rules: string } }
+type Method = Partial<Omit<WritingSettings, "default_voice" | "writing_agent">> & { voice?: { name: string; rules: string } }
 type Template = { id: number; name: string; settings: Method }
 const labels = { audience: "目标读者", columns: "栏目", instructions: "写作要求", roles: "编辑角色说明", voice: "默认文风规则" }
 type MethodKey = keyof Method
@@ -50,7 +50,7 @@ function WritingPreview({topicId, settings}: {topicId: number; settings: Writing
 function SettingsForm({ topicId, current, voices, onSaved }: { topicId: number; current: Snapshot; voices: WritingVoice[]; onSaved: (revision: number) => void }) {
   const [form, setForm] = useState(current.settings)
   const [columns, setColumns] = useState(form.columns.join("\n"))
-  const settings = {...form, columns: columns.split("\n").map(v=>v.trim()).filter(Boolean)}
+  const settings = {...form, writing_agent: current.settings.writing_agent, columns: columns.split("\n").map(v=>v.trim()).filter(Boolean)}
   const cache = useQueryClient()
   const save = useMutation({
     mutationFn: () => request<Snapshot>(`/topics/${topicId}/writing-settings`, { method: "PUT",
@@ -98,6 +98,37 @@ function SaveTemplate({ topicId, current, voices }: { topicId: number; current: 
     </form></details>
 }
 
+export function LocalAgentPanel({ topicId }: { topicId: number }) {
+  const query = profileQuery(topicId)
+  const profile = useQuery(query)
+  const codex = useQuery({
+    queryKey: ["local-agent", "codex"],
+    queryFn: () => request<{ state: "ready" | "signed_out" | "unavailable"; message: string }>("/local-agents/codex"),
+    staleTime: 30_000,
+  })
+  const cache = useQueryClient()
+  const active = profile.data?.settings.writing_agent === "codex_cli"
+  const change = useMutation({
+    mutationFn: (current: Snapshot) => request<Snapshot>(`/topics/${topicId}/writing-settings`, {
+      method: "PUT", body: JSON.stringify({ revision: current.revision,
+        settings: {...current.settings, writing_agent: active ? null : "codex_cli"} }),
+    }),
+    onSuccess: data => cache.setQueryData(query.queryKey, data),
+    onError: () => void profile.refetch(),
+  })
+  return <section className="panel settings-section">
+    <header><Monitor aria-hidden="true"/><h2>本机 Agent</h2></header>
+    <p role="status">Codex · {codex.isFetching ? "检测中…" : codex.data?.message ?? "检测失败"}</p>
+    {profile.data && <p className="settings-note">本项目写稿使用{active ? "本机 Codex" : "工作台默认模型"}。</p>}
+    <div className="mt-3 flex flex-wrap gap-2">
+      <Button disabled={!profile.data || change.isPending || (!active && codex.data?.state !== "ready")}
+        onClick={() => profile.data && change.mutate(profile.data)}>
+        {active ? "恢复工作台默认模型" : "用于本项目写稿"}</Button>
+      <Button variant="outline" disabled={codex.isFetching} onClick={() => void codex.refetch()}>重新检测</Button>
+    </div><QueryError error={codex.error || profile.error || change.error}/>
+  </section>
+}
+
 export function ProjectWritingPanel({ topicId }: { topicId: number }) {
   const [saved, setSaved] = useState<number | null>(null)
   const query = useQuery(profileQuery(topicId))
@@ -105,7 +136,7 @@ export function ProjectWritingPanel({ topicId }: { topicId: number }) {
   return <section className="panel settings-section"><header><BookOpen aria-hidden="true"/><h2>项目写作设置</h2></header>
     <QueryError error={query.error || voices.error}/>
     {query.data && voices.data && <>
-      <SettingsForm key={topicId+":"+query.data.revision} topicId={topicId} current={query.data} voices={voices.data} onSaved={setSaved}/>
+      <SettingsForm key={JSON.stringify({...query.data.settings, writing_agent: undefined})} topicId={topicId} current={query.data} voices={voices.data} onSaved={setSaved}/>
       {saved===query.data.revision && <p role="status">写作设置已保存。</p>}
       <SaveTemplate key={"template:"+query.data.revision} topicId={topicId} current={query.data} voices={voices.data}/>
     </>}

@@ -124,7 +124,7 @@ def _authenticate_bearer_token(token: str, db: Session) -> Principal:
             if connection.revoked_at is not None:
                 raise _bearer_unauthorized()
             permissions = {"read": "creator:read", "create": "content:stage", "revise": "creator:revise",
-                           "model": "creator:model", "remote": "creator:remote"}
+                           "model": "creator:model", "remote": "creator:remote", "publish_wechat": "creator:publish_wechat"}
             return Principal(
                 principal_id=f"creator/{connection.id}", type="agent", project_id=connection.topic_id,
                 scopes=frozenset(permissions[p] for p in connection.permissions if p in permissions),

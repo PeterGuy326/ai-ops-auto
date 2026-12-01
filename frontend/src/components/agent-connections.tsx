@@ -9,14 +9,49 @@ import { QueryError } from "@/components/query-error"
 import { post, request } from "@/lib/api"
 
 const labels = { read: "读稿和文风", create: "新建草稿", revise: "提修改建议",
-  model: "允许按需调用工作台模型（使用工作台额度）", remote: "允许云端 Agent 远程连接" }
+  model: "允许按需调用工作台模型（使用工作台额度）", publish_wechat: "允许直接公开发表到本项目的公众号（不群发）",
+  remote: "允许云端 Agent 远程连接" }
 type Permission = keyof typeof labels
 type Connection = { id: number; name: string; topic_id: number; permissions: Permission[]; revoked: boolean }
 type Credentials = Connection & { command: string; token: string; remote_url: string | null }
 type Pilot = { remote_url: string | null; connections: number; connected: number; drafting_connections: number
   drafts: number; suggestions: number; adopted: number; model_writes: number; mature_connections: number; returned_within_week: number }
-type Format = "codex" | "json" | "remote"
+type Format = "codex" | "codex-private" | "json" | "remote"
 type Project = {id: number; name: string}
+type WechatAccount = {account_id: number; name: string; detail: string}
+
+function WechatCredentials({ base }: { base: string }) {
+  const [open, setOpen] = useState(false)
+  const [id, select] = useState("")
+  const [appid, setAppid] = useState("")
+  const [secret, setSecret] = useState("")
+  const accounts = useQuery({ queryKey: [base, "wechat-accounts"], enabled: open,
+    queryFn: () => request<{accounts: WechatAccount[]}>(base + "/wechat-accounts") })
+  const account = accounts.data?.accounts.find(a => String(a.account_id) === id)
+  const save = useMutation({
+    mutationFn: () => request(base + `/wechat-accounts/${id}/credentials`, {
+      method: "PUT", body: JSON.stringify({appid: appid.trim(), secret: secret.trim()}),
+    }),
+    onSuccess: () => { setSecret(""); void accounts.refetch() },
+  })
+  return <details className="mt-3" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">配置公众号发表接口</summary>
+    <form className="settings-form mt-3" onSubmit={e=>{e.preventDefault(); save.mutate()}}>
+      {accounts.data?.accounts.length === 0 && <p className="settings-note">请先在账号管理为本项目添加公众号。</p>}
+      <Label htmlFor="public-account">公众号</Label>
+      <FieldSelect id="public-account" value={id} placeholder="选择本项目的公众号" disabled={save.isPending}
+        onValueChange={v=>{select(v); setAppid(""); setSecret(""); save.reset()}}>
+        {accounts.data?.accounts.map(a=><SelectItem key={a.account_id} value={String(a.account_id)}>{a.name} · #{a.account_id}</SelectItem>)}
+      </FieldSelect>
+      {account && <><p className="settings-note">{account.detail}</p>
+        <label>AppID<Input value={appid} maxLength={128} autoComplete="off" onChange={e=>setAppid(e.target.value)}/></label>
+        <label>AppSecret<Input type="password" maxLength={256} autoComplete="new-password" value={secret} onChange={e=>setSecret(e.target.value)}/></label>
+        <Button disabled={!appid.trim() || !secret.trim() || save.isPending}>保存发表凭据</Button>
+        {save.isSuccess && <p role="status">发表凭据已保存。</p>}</>}
+      <QueryError error={accounts.error || save.error}/>
+    </form>
+  </details>
+}
 
 function clientConfig(grant: Credentials, format: Format) {
   const origin = window.location.origin
@@ -26,12 +61,16 @@ function clientConfig(grant: Credentials, format: Format) {
     ...(grant.permissions.includes("revise") ? ["optimize_draft"] : []),
   ].join(",") : ""
   const env = { AI_OPS_URL: origin, AI_OPS_MCP_PROFILE: "creator",
+    ...(grant.permissions.includes("publish_wechat") ? { AI_OPS_MCP_WECHAT_PUBLISH: "1" } : {}),
     ...(modelTools ? { AI_OPS_MCP_WORKSPACE_MODEL: modelTools } : {}) }
   if (format === "json") return JSON.stringify({ mcpServers: { creator_workspace: {
     command: grant.command, env: { ...env, AI_OPS_TOKEN: grant.token },
   } } }, null, 2)
-  return `[mcp_servers.creator_workspace]\ncommand = ${JSON.stringify(grant.command)}\nenv_vars = ["AI_OPS_TOKEN"]\n[mcp_servers.creator_workspace.env]\n` +
-    Object.entries(env).map(([name, value]) => `${name} = ${JSON.stringify(value)}`).join("\n")
+  const privateConfig = format === "codex-private"
+  const inherit = privateConfig ? "" : 'env_vars = ["AI_OPS_TOKEN"]\n'
+  const values = privateConfig ? {...env, AI_OPS_TOKEN: grant.token} : env
+  return `[mcp_servers.creator_workspace]\ncommand = ${JSON.stringify(grant.command)}\n${inherit}[mcp_servers.creator_workspace.env]\n` +
+    Object.entries(values).map(([name, value]) => `${name} = ${JSON.stringify(value)}`).join("\n")
 }
 
 async function verifyRemote(grant: Credentials) {
@@ -80,7 +119,7 @@ export function AgentConnections({ topicId }: { topicId: number }) {
     mutationFn: async () => {
       const value = await post<Credentials>(base, { name: name.trim(), permissions })
       setCredentials(value)
-      setClientFormat(value.remote_url ? "remote" : "codex")
+      setClientFormat(value.remote_url ? "remote" : "codex-private")
     },
     onSuccess: () => { setName(""); setCopyStatus(""); test.reset(); return cache.invalidateQueries({ queryKey: key }) },
   })
@@ -106,6 +145,8 @@ export function AgentConnections({ topicId }: { topicId: number }) {
     if (on) next.add(p)
     else next.delete(p)
     if (p === "revise" && on) next.add("read")
+    if (p === "publish_wechat" && on) { next.add("read"); next.add("create") }
+    if (!next.has("read") || !next.has("create")) next.delete("publish_wechat")
     if (p === "read" && !on) next.delete("revise")
     if (!next.has("create") && !next.has("revise")) next.delete("model")
     setPermissions([...next])
@@ -129,21 +170,26 @@ export function AgentConnections({ topicId }: { topicId: number }) {
       <Button disabled={add.isPending || !name.trim() || !permissions.some(p => p === "read" || p === "create")}>{add.isPending ? "正在创建…" : "创建连接"}</Button>
       <QueryError error={add.error}/>
     </form>
+    {(permissions.includes("publish_wechat") || list.data?.some(c=>!c.revoked && c.permissions.includes("publish_wechat"))) &&
+      <WechatCredentials base={base}/>}
     {credentials && config && <div className="mt-4 space-y-3">
       <strong>{credentials.name}</strong>
       <div className="grid gap-1"><Label htmlFor="agent-client-format">客户端配置</Label>
         <FieldSelect id="agent-client-format" value={clientFormat} onValueChange={v=>{setClientFormat(v as Format); setCopyStatus(""); test.reset()}}>
-          <SelectItem value="codex">本机 Codex（TOML）</SelectItem><SelectItem value="json">本机通用 MCP（JSON）</SelectItem>
+          <SelectItem value="codex-private">本机 Codex（个人配置，含令牌）</SelectItem>
+          <SelectItem value="codex">本机 Codex（从环境读取令牌）</SelectItem><SelectItem value="json">本机通用 MCP（JSON）</SelectItem>
           {credentials.remote_url && <SelectItem value="remote">远程 Streamable HTTP</SelectItem>}
         </FieldSelect></div>
       {clientFormat === "remote" && <p>远程地址 <code className="break-all">{credentials.remote_url}</code></p>}
       <p className="settings-note">{clientFormat === "remote"
         ? "在云端 Agent 的 MCP 设置中填写远程地址，选择 Bearer 认证并粘贴专用令牌。Codex 可复制 TOML 配置，并设置 AI_OPS_TOKEN。"
+        : clientFormat === "codex-private"
+        ? "将这段配置保存到个人目录的 .codex/config.toml，重新连接 MCP 即可。此配置含令牌，请仅保存在个人配置中。"
         : clientFormat === "codex"
         ? "将配置加入 Codex 配置文件，把专用令牌设为启动客户端时的 AI_OPS_TOKEN 环境变量。"
         : "配置中包含此项目的专用令牌，请保存在自己的客户端。"} 离开本页前请保存令牌。</p>
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => void copy(config, "配置已复制")}>复制{clientFormat === "json" ? "配置（含令牌）" : "配置"}</Button>
+        <Button variant="outline" onClick={() => void copy(config, "配置已复制")}>复制{clientFormat === "json" || clientFormat === "codex-private" ? "配置（含令牌）" : "配置"}</Button>
         {clientFormat === "remote" && <Button variant="outline" onClick={() => void copy(credentials.remote_url!, "远程地址已复制")}>复制远程地址</Button>}
         {clientFormat !== "json" && <Button variant="outline" onClick={() => void copy(credentials.token, "令牌已复制")}>复制专用令牌</Button>}
         <Button variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>测试连接</Button>

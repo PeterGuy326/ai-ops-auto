@@ -208,7 +208,7 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
         path = request.scope.get("path", "")
         if path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
-            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news"}:
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
             request.state.admin_browser = True
             request.scope["path"] = "/" + resource

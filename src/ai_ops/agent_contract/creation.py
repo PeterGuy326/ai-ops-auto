@@ -24,14 +24,19 @@ from .creation_schemas import (
     editor_path,
 )
 from .digest import canonical_sha256
+from .assets import AssetVaultError
+from . import creator_publication as publication
+from .creation_schemas import PublicationLookup
 from .schemas import MAX_STAGE_BODY_BYTES
 from .service import AgentContractError, AgentControlPlane
-from .snapshot import stored_content_digest
+from .snapshot import build_stored_content_metadata_snapshot, stored_content_digest
 from ..content import manuscript
+from ..content.article_file import manuscript_text
 from ..config import settings
 from ..content.manuscript import drafts_in
+from ..content.project_writing import project_model_options
 from ..content.generator import ModelConfigurationError, get_driver
-from ..core.enums import ArticleStatus, ContentType
+from ..core.enums import ArticleStatus, ContentType, JobStatus
 from ..core.models import Article, ArticleEditorial, CreatorConnection, Topic, WritingVoice
 from ..core.time import as_utc_naive
 from ..news.editorial import ArticleCopy, structured
@@ -165,6 +170,10 @@ class CreatorControlPlane(AgentControlPlane):
         project_for(principal, request.topic_id, "creator:read")
         with self._session() as db:
             article = get_article(db, request)
+            try:
+                digest = stored_content_digest(build_stored_content_metadata_snapshot(article))
+            except (ValueError, AssetVaultError):
+                digest = None  # Legacy assets may still be editable without a verified snapshot.
             return DraftDetail(
                 draft=summary(article),
                 topic_id=article.topic_id,
@@ -174,7 +183,66 @@ class CreatorControlPlane(AgentControlPlane):
                     for n, p in manuscript.numbered_paragraphs(article.body).items()
                 ],
                 edit_url=editor_path(article.id),
+                content_digest=digest,
             )
+
+    def import_article_file(self, principal, request, idempotency_key):
+        project_for(principal, request.topic_id, "content:stage")
+        try:
+            title, body = manuscript_text(request.filename, request.text, request.title)
+        except ValueError as exc:
+            raise AgentContractError("invalid_article_file", str(exc), status_code=422) from None
+
+        def save(db):
+            _connected_grant(db, principal, lock=True)
+            article = Article(topic_id=request.topic_id, title=title, body=body,
+                              content_type=ContentType.LONG_ARTICLE, status=ArticleStatus.DRAFT)
+            db.add(article)
+            db.flush()
+            db.add(ArticleEditorial(article_id=article.id, record={"source_filename": request.filename}))
+            return CreatedDraft(content_id=article.id, state=article.status, created_at=article.created_at,
+                                content_digest=stored_content_digest(self._article_snapshot(article)),
+                                edit_url=editor_path(article.id))
+
+        return self._run_idempotent(
+            principal=principal, operation="import_article_file", idempotency_key=idempotency_key,
+            request=request, action=save, response_type=CreatedDraft,
+            authorize_replay=lambda db, saved: self._require_article_project(db, saved.content_id, request.topic_id),
+        )
+
+    def list_publication_accounts(self, principal, request):
+        project_for(principal, request.topic_id, "creator:publish_wechat")
+        with self._session() as db:
+            return publication.list_accounts(db, request.topic_id)
+
+    async def publish_wechat_article(self, principal, request, idempotency_key):
+        from ..scheduler.worker import WorkerExecutionContext, execute_job
+
+        project_for(principal, request.topic_id, "creator:publish_wechat")
+
+        def schedule(db):
+            _connected_grant(db, principal, lock=True)
+            return publication.schedule_publication(self, db, principal, request)
+
+        lookup = self._run_idempotent(
+            principal=principal, operation="publish_wechat_article", idempotency_key=idempotency_key,
+            request=request, response_type=PublicationLookup, action=schedule,
+            authorize_replay=lambda db, saved: publication.publication_job(db, saved),
+        )
+        with self._session() as db:
+            job = publication.publication_job(db, lookup)
+            due = job.status in (JobStatus.PENDING, JobStatus.RETRYING) and job.scheduled_at <= datetime.now(UTC).replace(tzinfo=None)
+        if due:
+            # The worker claims the durable job before any write to WeChat. A client
+            # retry after a disconnect can resume a pending job or read its receipt.
+            context = WorkerExecutionContext.for_control_plane(self._session, self._publisher_registry)
+            await execute_job(lookup.job_id, execution_context=context)
+        with self._session() as db:
+            return publication.publication_view(publication.publication_job(db, lookup))
+
+    async def get_publication_status(self, principal, lookup):
+        project_for(principal, lookup.topic_id, "creator:publish_wechat")
+        return await publication.refresh_status(self, principal, lookup)
 
     @staticmethod
     def _save_proposal(db, principal, request, operation, idempotency_key):
@@ -251,9 +319,11 @@ class CreatorControlPlane(AgentControlPlane):
                 **prepare(),
             }
             try:
+                with self._session() as db:
+                    driver = project_model_options(db, request.topic_id).get("driver") or get_driver()
                 async with asyncio.timeout(min(180, settings.agent_external_operation_lease_seconds - 1)):
                     generated = await structured(
-                        output_type, instruction, payload, driver=get_driver(),
+                        output_type, instruction, payload, driver=driver,
                         max_tokens=8192, text_only=True,
                     )
             except ModelConfigurationError:

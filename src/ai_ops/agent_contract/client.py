@@ -382,6 +382,20 @@ class AgentContractClient:
     def get_draft(self, request: creation.DraftRequest) -> creation.DraftDetail:
         return self._request("POST", "/v1/creation/drafts/read", creation.DraftDetail, request=request)
 
+    def list_publication_accounts(self, request: creation.ProjectRequest) -> creation.WechatAccounts:
+        return self._request("POST", "/v1/creation/wechat/accounts", creation.WechatAccounts, request=request)
+
+    def import_article_file(self, request: creation.ArticleFileRequest, idempotency_key: str) -> creation.CreatedDraft:
+        return self._request("POST", "/v1/creation/drafts/import-file", creation.CreatedDraft,
+                             request=request, idempotency_key=idempotency_key)
+
+    def publish_wechat_article(self, request: creation.PublishWechatRequest, idempotency_key: str) -> creation.WechatPublication:
+        return self._request("POST", "/v1/creation/wechat/publish", creation.WechatPublication,
+                             request=request, idempotency_key=idempotency_key, timeout=190)
+
+    def get_publication_status(self, request: creation.PublicationLookup) -> creation.WechatPublication:
+        return self._request("POST", "/v1/creation/wechat/status", creation.WechatPublication, request=request, timeout=60)
+
     def propose_revision(self, request: creation.RevisionRequest, idempotency_key: str) -> creation.RevisionResponse:
         return self._request("POST", "/v1/creation/drafts/propose", creation.RevisionResponse,
                              request=request, idempotency_key=idempotency_key)

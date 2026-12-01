@@ -79,6 +79,11 @@ export function ManuscriptForm({ topics, topicId, firstDraft = false }: { topics
   const [topic, setTopic] = useState(String(topicId ?? topics[0]?.id ?? ""))
   const [title, setTitle] = useState("")
   const [body, setBody] = useState("")
+  const [material, setMaterial] = useState("")
+  const preview = useMutation({
+    mutationFn: () => post<{title: string; body: string}>(`/topics/${topic}/draft-preview`, {material}),
+    onSuccess: draft => { setTitle(draft.title); setBody(draft.body) },
+  })
   const save = useMutation({
     mutationFn: () => firstDraft ? post<Article>("/articles/first-draft", { title, body }) : api.createManuscript(Number(topic), title.trim(), body),
     onSuccess: async a => {
@@ -88,11 +93,20 @@ export function ManuscriptForm({ topics, topicId, firstDraft = false }: { topics
   })
   return <form className="space-y-3" onSubmit={e => { e.preventDefault(); save.mutate() }}>
     {firstDraft ? <p className="text-sm text-muted-foreground">稿件将保存到「我的创作」。</p> : <><Label htmlFor="manuscript-topic">所属专题</Label>
-    <FieldSelect id="manuscript-topic" required value={topic} placeholder="选择专题" onValueChange={setTopic}>
+    <FieldSelect id="manuscript-topic" disabled={preview.isPending} required value={topic} placeholder="选择专题" onValueChange={setTopic}>
       {topics.filter(t => !topicId || t.id === topicId).map(t => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}
     </FieldSelect></>}
-    <Label htmlFor="manuscript-title">原稿标题</Label><Input id="manuscript-title" required maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
-    <Label htmlFor="manuscript-body">原稿全文</Label><Textarea id="manuscript-body" required rows={8} value={body} onChange={e => setBody(e.target.value)}/>
+    {!firstDraft && topic && !title && !body && <details className="space-y-2">
+      <summary className="cursor-pointer font-medium">从素材生成草稿</summary>
+      <Label htmlFor="draft-material">素材与写作要求</Label>
+      <Textarea id="draft-material" rows={4} maxLength={80000} value={material} disabled={preview.isPending}
+        onChange={e=>setMaterial(e.target.value)}/>
+      <Button type="button" variant="outline" disabled={!material.trim() || preview.isPending}
+        onClick={()=>preview.mutate()}>{preview.isPending ? "正在写稿…" : "生成草稿"}</Button>
+      <QueryError error={preview.error}/>
+    </details>}
+    <Label htmlFor="manuscript-title">原稿标题</Label><Input id="manuscript-title" disabled={preview.isPending} required maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
+    <Label htmlFor="manuscript-body">原稿全文</Label><Textarea id="manuscript-body" disabled={preview.isPending} required rows={8} value={body} onChange={e => setBody(e.target.value)}/>
     <Button disabled={(!topic && !firstDraft) || !title.trim() || !body.trim() || save.isPending}>保存原稿</Button>
     <QueryError error={save.error}/>
   </form>

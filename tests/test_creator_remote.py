@@ -73,7 +73,7 @@ async def test_real_http_sdk_generation_revision_replay_and_author_adoption(proj
             async with Client(transport, mode="legacy", read_timeout_seconds=8) as agent:
                 assert {t.name for t in (await agent.list_tools()).tools} == {
                     "list_projects", "get_writing_context", "list_drafts", "get_draft", "stage_content",
-                    "propose_revision", "generate_draft", "optimize_draft",
+                    "propose_revision", "generate_draft", "optimize_draft", "import_article_file",
                 }
                 projects = await agent.call_tool("list_projects", {})
                 assert projects.structured_content["projects"] == [{"id": 1, "name": "家常菜"}]

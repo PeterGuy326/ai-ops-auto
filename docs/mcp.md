@@ -178,11 +178,13 @@ ai-ops agent get-job-status 1
 
 在项目设置选「连接我的 Agent」，填写连接名称，勾选读稿、建稿、提修改建议。复制配置到能启动本机 stdio 进程的客户端，测试连接应显示所选项目。每个连接绑定一个项目；一次性令牌只在创建成功时显示。更换电脑可新建连接，停用旧连接后下一次请求即失效。管理连接需已配置工作台管理密钥。
 
-配置指定 `AI_OPS_MCP_PROFILE=creator`、`AI_OPS_URL` 和 `AI_OPS_TOKEN`，命令使用本机虚拟环境中的 `ai-ops-mcp`。在 Agent 更新配置并重新连接后，它会列出下表的六个工具。先调用无参数的 `list_projects` 可验证项目归属。
+配置指定 `AI_OPS_MCP_PROFILE=creator`、`AI_OPS_URL` 和 `AI_OPS_TOKEN`，命令使用本机虚拟环境中的 `ai-ops-mcp`。选择「本机 Codex（个人配置，含令牌）」可直接使用个人目录下的 `.codex/config.toml`，无需设置 Windows 环境变量。重新连接 MCP 后可调用 `list_projects` 验证项目归属。
 
 | 工具 | 输入与输出 |
 | --- | --- |
 | `list_projects`、`get_writing_context` | 列出该连接可用的项目。按项目返回受众、写作规则和可选文风版本，允许用户消除同名项目或多版本的歧义。 |
+| `import_article_file` | Agent 读取作者交给它的附件或指定文件，传入项目、原文件名、完整正文和可选标题。工作台返回稿件 ID、版本摘要和编辑链接。同一连接重复导入相同输入会返回原稿件。 |
+| `list_publication_accounts`、`publish_wechat_article`、`get_publication_status` | 需单独授予「允许直接公开发表到本项目的公众号」。依次选择可发表的账号、用稿件 ID 和版本摘要发表、按任务 ID 查询回执。返回公开链接时可打开文章。 |
 | `list_drafts`、`get_draft` | 按项目、标题或日期查草稿，列表分页。选中后才读取所需稿件的全文、基准版本和编辑链接。 |
 | `stage_content` | 传 `topic_id`、标题、完整正文、`content_type`（`long_article` 或 `image_text`）及幂等键。返回稿件 ID、摘要哈希和可打开的 `edit_url`。 |
 | `propose_revision` | 传项目、稿件 ID、`base_version`、`changes`（段落编号与替换正文）、可选文风及幂等键。返回差异和编辑链接。若网页保存了新版，返回 `revision_conflict`，应重读后用新的幂等键提议。 |
@@ -201,6 +203,13 @@ ai-ops agent get-job-status 1
 2. 在所选项目的「连接我的 Agent」勾选「允许云端 Agent 远程连接」及所需创作权限。每个连接绑定一个项目，凭证只在创建时显示一次，既有本地连接需新建授权才能使用远程入口。
 3. 在支持自定义 Bearer 的客户端选择 Streamable HTTP，粘贴页面给出的完整 URL 与令牌，认证头使用 `Authorization: Bearer <项目专用令牌>`。页面亦提供将令牌放在 `AI_OPS_TOKEN` 环境变量中的 Codex TOML 配置。仅提供 OAuth 登录的客户端需要 OAuth 授权流程，当前连接方式适用于允许手动添加 Bearer 的客户端。[MCP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) [MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 4. 在远程工作台同源页面点击「测试连接」，或让 Agent 调用 `list_projects` 核对项目。服务在每个远程请求验证凭证及来源。撤销后，已打开的客户端下一次请求也会收到拒绝。管理员清空 `CREATOR_MCP_PUBLIC_ORIGIN` 并重启可关闭整个远程入口。
+
+### 把文章文件交给 Codex
+
+1. 把文章拖进对话，或告诉 Codex 要读取的本地文件。Markdown、纯文本可直接传全文。Word 等文档由 Agent 提取正文后传入，保留段落与文章末尾。工作台按指定标题、Markdown 属性中的标题、首行一级标题、文件名的顺序取题。
+2. 说「把这个文件按原文存进公众号项目的内容库」。Agent 返回编辑链接。在网页修改后，Agent 可用 `get_draft` 取得最新内容摘要。
+3. 希望立即发表时，可以一次说「把这个文件按原文入库，并公开发表到『周末厨房』公众号，不群发」。工作台按一个明确账号调用微信官方发表接口。有一张 JPEG 封面时沿用该图，纯文字稿自动配标题封面。正文中的本机图片需要先换成可公开访问的图片链接。
+4. 新建连接时勾选直接发表，展开「配置公众号发表接口」为所选账号保存 AppID 和 AppSecret，并使用该连接的客户端配置。对应账号需要开通微信发表接口，工作台部署需启用 `WECHAT_MP_API_PUBLISHER_ENABLED=true`。只有扫码会话的账号可先入库。微信已受理时可说「查一下刚才的发表结果」。回执不明时查原记录，同一发表指令复用同一任务。
 
 ### 项目试点数据
 

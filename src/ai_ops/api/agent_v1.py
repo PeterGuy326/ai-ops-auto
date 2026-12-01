@@ -332,6 +332,28 @@ async def optimize_draft(data: creation.OptimizeDraftRequest, principal: Creator
     return await service.optimize_draft(principal, data, idempotency_key)
 
 
+@router.post("/creation/wechat/accounts", responses=_ERROR_RESPONSES)
+def publication_accounts(data: creation.ProjectRequest, principal: Creator, service: CreatorService) -> creation.WechatAccounts:
+    return service.list_publication_accounts(principal, data)
+
+
+@router.post("/creation/drafts/import-file", responses=_ERROR_RESPONSES)
+def import_article_file(data: creation.ArticleFileRequest, principal: Creator, service: CreatorService,
+                        idempotency_key: IdempotencyKey) -> creation.CreatedDraft:
+    return service.import_article_file(principal, data, idempotency_key)
+
+
+@router.post("/creation/wechat/publish", responses=_ERROR_RESPONSES)
+async def publish_wechat(data: creation.PublishWechatRequest, principal: Creator, service: CreatorService,
+                         idempotency_key: IdempotencyKey) -> creation.WechatPublication:
+    return await service.publish_wechat_article(principal, data, idempotency_key)
+
+
+@router.post("/creation/wechat/status", responses=_ERROR_RESPONSES)
+async def publication_status(data: creation.PublicationLookup, principal: Creator, service: CreatorService) -> creation.WechatPublication:
+    return await service.get_publication_status(principal, data)
+
+
 @router.post(
     "/contents",
     response_model=StageContentResponse,

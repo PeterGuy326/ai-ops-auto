@@ -64,6 +64,8 @@ class BoundCreatorClient:
         self.list_drafts = partial(service.list_drafts, principal)
         self.get_draft = partial(service.get_draft, principal)
         self.propose_revision = partial(service.propose_revision, principal)
+        self.list_publication_accounts = partial(service.list_publication_accounts, principal)
+        self.import_article_file = partial(service.import_article_file, principal)
 
     def stage_content(self, request, key):
         return self.service.stage_content(self.principal, request, idempotency_key=key)
@@ -82,9 +84,12 @@ class BoundCreatorClient:
         with self.client_errors():
             return operation(self)
 
-    async def invoke_model(self, name, request, key):
-        methods = {"generate_draft": self.service.generate_draft, "optimize_draft": self.service.optimize_draft}
+    async def invoke_async(self, name, request, key):
+        methods = {"generate_draft": self.service.generate_draft, "optimize_draft": self.service.optimize_draft,
+                   "publish_wechat_article": self.service.publish_wechat_article}
         with self.client_errors():
+            if name == "get_publication_status":
+                return await self.service.get_publication_status(self.principal, request)
             return await methods[name](self.principal, request, key)
 
 
@@ -108,5 +113,5 @@ async def creator_transport(request: Request, principal: Creator, service: Creat
     if principal.project_id is None or "creator:remote" not in principal.scopes:
         raise HTTPException(403, "此项目连接未授权远程访问")
     client = BoundCreatorClient(service, principal)
-    context = RemoteCreatorContext(settings.creator_mcp_public_origin, principal.scopes, client.invoke, client.invoke_model)
+    context = RemoteCreatorContext(settings.creator_mcp_public_origin, principal.scopes, client.invoke, client.invoke_async)
     return CreatorTransportResponse(request.app.state.creator_transport, context)

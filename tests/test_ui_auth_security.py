@@ -13,7 +13,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from ai_ops.api.auth import (
     UI_SESSION_COOKIE,
@@ -29,11 +28,10 @@ from ai_ops.core.models import Article, Base, PublishJob
 
 
 @pytest.fixture
-def ui_app(monkeypatch):
+def ui_app(monkeypatch, tmp_path):
     engine = create_engine(
-        "sqlite://",
+        "sqlite:///" + (tmp_path / "workbench.db").as_posix(),
         connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
         future=True,
     )
     Base.metadata.create_all(engine)

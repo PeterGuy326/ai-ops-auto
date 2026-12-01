@@ -24,24 +24,27 @@
     ``retryable=False``，停止一切自动重试，要求人工到 mp 后台核验。
   - 凭证（appid/secret/access_token）永不进入 raw_response / 日志。
 
-Agent contract：本适配器暂不提供 exact renderer descriptor；Agent 精确计划
-阶段对该平台继续 fail closed（见 README「项目方向」），仅 legacy 管理面可用。
+项目所有者可向创作连接单独授予直接发表权限。此路径绑定账号、稿件快照和
+freepublish 投递方式，执行时校验该绑定并记录微信的回执。
 """
 
 from __future__ import annotations
 
 import asyncio
+from html.parser import HTMLParser
 import json
+from importlib.metadata import version
 import mimetypes
 from pathlib import Path
 
 import httpx
 
 from ..config import settings
-from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
+from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..observability.structured_logging import cap_httpx_logger
-from .base import PublisherBase
+from ..agent_contract.digest import canonical_sha256
+from .base import AgentContractAssetRule, AgentContractRendererDescriptor, PublisherBase
 
 
 _API_BASE = "https://api.weixin.qq.com"
@@ -71,11 +74,56 @@ def _render_body_html(body: str) -> str:
     return markdown.markdown(body, extensions=["fenced_code", "tables", "nl2br"])
 
 
+class _LocalImages(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.found = False
+        self.in_code = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "code":
+            self.in_code = True
+        if tag == "img" and not (dict(attrs).get("src") or "").startswith(("https://", "http://")):
+            self.found = True
+
+    def handle_endtag(self, tag):
+        if tag == "code":
+            self.in_code = False
+
+    def handle_data(self, data):
+        if not self.in_code and "![[" in data:
+            self.found = True
+
+
 class WechatMpApiPublisher(PublisherBase):
     """官方 API 公众号发布器，默认关闭，启用后仍属 Stub 级 canary。"""
 
     platform = Platform.WECHAT_MP
     kind = PublisherKind.WECHAT_MP_API
+    # Only the explicit public-delivery operation selects this projection.
+    # General approval plans may still select the reviewed draft-box renderer.
+    public_renderer = AgentContractRendererDescriptor(
+        renderer_id="wechat_mp.api.freepublish", platform=platform, publisher_kind=kind,
+        contract_version="1+markdown-" + version("markdown"), adapter_version="1",
+        accepted_extra_keys=tuple(sorted(_ALLOWED_EXTRA_KEYS)),
+        asset_rules=(AgentContractAssetRule(AssetType.IMAGE, 1, 1),),
+    )
+
+    @staticmethod
+    def inline_image_issue(body):
+        images = _LocalImages()
+        images.feed(_render_body_html(body))
+        images.close()
+        return "正文含本地附件，请将其换成公开图片链接再发表" if images.found else None
+
+    def agent_contract_digest_material(self, content):
+        if content.approved_publisher_kind != self.kind.value:
+            return super().agent_contract_digest_material(content)
+        html = _render_body_html(content.body)
+        return {"renderer": self.public_renderer.digest_material(), "payload": {
+            "delivery": "freepublish", "title": content.title.strip(), "content_sha256": canonical_sha256(html),
+            "need_open_comment": 0, "only_fans_can_comment": 0, **(content.extra or {}),
+        }}
 
     def __init__(
         self,
@@ -165,8 +213,11 @@ class WechatMpApiPublisher(PublisherBase):
     # ---------------- 校验 ----------------
 
     def _validate_content(self, content: PublishContent) -> str | None:
-        if content.exact_approval:
-            return "微信公众号 API 暂无 exact renderer；Agent 精确计划已 fail closed"
+        if content.exact_approval and (
+            content.approved_publisher_kind != self.kind.value
+            or content.approved_renderer_payload_digest != canonical_sha256(self.agent_contract_digest_material(content))
+        ):
+            return "微信公众号公开发表的 exact renderer 绑定无效"
         if content.content_type not in _ALLOWED_CONTENT_TYPES:
             return "微信公众号 API 仅支持图文/长文内容"
         if content.videos:
@@ -446,9 +497,15 @@ class WechatMpApiPublisher(PublisherBase):
             )
 
         # ---- 4. 有界回查 article_url（发布是异步的，允许暂时 pending）----
-        article_id, article_url = await self._poll_publish_status(
+        status = await self._poll_publish_status(
             token, publish_id, timeout
         )
+        if self.rejected(status):
+            raw.update(outcome="rejected", stage="rejected", publish_status=status["publish_status"])
+            return PublishResult(success=False, effect_applied=True, retryable=False,
+                                 platform_post_id=publish_id, raw_response=raw,
+                                 error="微信返回发表失败，请按发表记录核对")
+        article_id, article_url = self.public_article(status)
         if article_url:
             raw["outcome"] = "published"
             raw["article_id"] = article_id
@@ -464,7 +521,7 @@ class WechatMpApiPublisher(PublisherBase):
 
     async def _poll_publish_status(
         self, token: str, publish_id: str, timeout: float
-    ) -> tuple[str | None, str | None]:
+    ) -> dict:
         attempts = settings.wechat_mp_api_publish_poll_attempts
         interval = settings.wechat_mp_api_publish_poll_interval_seconds
         for _ in range(attempts):
@@ -474,19 +531,28 @@ class WechatMpApiPublisher(PublisherBase):
             )
             if data is None or data.get("errcode"):
                 continue
-            statuses = data.get("publish_status")
-            if not isinstance(statuses, list):
-                continue
-            for status in statuses:
-                if not isinstance(status, dict):
-                    continue
-                url = status.get("article_url")
-                article_id = status.get("article_id")
-                if isinstance(url, str) and url.startswith("http"):
-                    return (
-                        article_id if isinstance(article_id, str) else None,
-                        url,
-                    )
+            if self.rejected(data) or self.public_article(data)[1]:
+                return data
+        return {}
+
+    @staticmethod
+    def rejected(data):
+        return data.get("publish_status") in (2, 3, 4, 5, 6)
+
+    @staticmethod
+    def public_article(data):
+        status = data.get("publish_status")
+        if status == 0:
+            detail = data.get("article_detail")
+            items = detail.get("item") if isinstance(detail, dict) else None
+        else:
+            items = status if isinstance(status, list) else None
+        for item in items if isinstance(items, list) else ():
+            if isinstance(item, dict):
+                url = item.get("article_url")
+                if isinstance(url, str) and url.startswith(("https://mp.weixin.qq.com/", "http://mp.weixin.qq.com/")):
+                    article_id = data.get("article_id") or item.get("article_id")
+                    return article_id if isinstance(article_id, str) else None, url
         return None, None
 
     # ---------------- 运维辅助 ----------------

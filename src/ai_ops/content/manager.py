@@ -241,6 +241,7 @@ def _to_article_out(a: Article) -> ArticleOut:
         visibility = receipt_visibility(job)
         raw = job.raw_response or {}
         if (not job.superseded_by_job_id and (job.observations or raw.get("outcome_uncertain") or
+                job.publisher_kind == "wechat_mp_api" and raw.get("outcome") or
                 job.platform in {"zhihu", "toutiao"} and job.status == "success") and visibility not in states):
             states.append(visibility)
         url = job.platform_url

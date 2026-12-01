@@ -1,12 +1,14 @@
 """Versioned wire models for project-scoped manuscript authoring."""
 
 from datetime import date, datetime
+from pathlib import PureWindowsPath
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from .schemas import (
     MAX_STAGE_BODY_BYTES,
+    DigestValue,
     PositiveIdentifier,
     StageContentRequest,
     StageContentResponse,
@@ -113,6 +115,7 @@ class DraftDetail(_VersionedContractModel):
     body: str
     paragraphs: list[Paragraph]
     edit_url: str
+    content_digest: DigestValue | None = None
 
 
 class ParagraphChange(_ContractModel):
@@ -153,6 +156,57 @@ class SuggestedChanges(_ContractModel):
 
 class CreatedDraft(StageContentResponse):
     edit_url: str
+
+
+class ArticleFileRequest(ProjectRequest):
+    filename: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    text: str = Field(min_length=1, max_length=MAX_STAGE_BODY_BYTES,
+                      description="Complete text of the article supplied by the author, with paragraphs and Markdown intact.")
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)] | None = None
+
+    @field_validator("filename")
+    @classmethod
+    def basename_only(cls, value):
+        if PureWindowsPath(value).name != value or value in {".", ".."} or any(ord(c) < 32 for c in value):
+            raise ValueError("请提供文章文件名")
+        return value
+
+    @field_validator("text")
+    @classmethod
+    def complete_text(cls, value):
+        if not value.strip() or "\0" in value or len(value.encode("utf-8")) > MAX_STAGE_BODY_BYTES:
+            raise ValueError("请提供 1 MiB 以内的可读正文")
+        return value
+
+
+class WechatAccount(_ContractModel):
+    account_id: PositiveIdentifier
+    name: str
+    available: bool
+    detail: str
+
+
+class WechatAccounts(_VersionedContractModel):
+    accounts: list[WechatAccount]
+
+
+class PublishWechatRequest(DraftRequest):
+    account_id: PositiveIdentifier
+    expected_content_digest: DigestValue
+
+
+class PublicationLookup(ProjectRequest):
+    job_id: PositiveIdentifier
+
+
+class WechatPublication(_VersionedContractModel):
+    article_id: PositiveIdentifier
+    account_id: PositiveIdentifier
+    job_id: PositiveIdentifier
+    status: str
+    visibility: str
+    public_url: str | None
+    detail: str | None
 
 
 def editor_path(article_id):

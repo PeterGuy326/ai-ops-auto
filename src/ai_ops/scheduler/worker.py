@@ -158,6 +158,23 @@ class WorkerExecutionContext:
     job_execution_timeout_seconds: float = 30.0
     account_operation_lock_timeout_seconds: float = 5.0
 
+    @classmethod
+    def for_control_plane(cls, session_scope_factory, registry):
+        from functools import partial
+        from ..notify import publish_failed, publish_success
+        from .metrics import schedule_after_publish
+
+        return cls(
+            session_scope_factory=session_scope_factory, registry=registry,
+            schedule_after_publish=schedule_after_publish, notify_success=publish_success, notify_failed=publish_failed,
+            similarity_checker=partial(is_too_similar, session_scope_factory=session_scope_factory),
+            rate_limit_checker=check_rate_limit, account_lease_factory=AccountOperationLease,
+            receipt_writer=write_publish_receipt, receipt_reader=read_publish_receipt,
+            receipt_remover=remove_publish_receipt, receipt_data_dir=settings.data_dir,
+            report_exception=capture_exception, job_execution_timeout_seconds=settings.job_execution_timeout_seconds,
+            account_operation_lock_timeout_seconds=settings.account_operation_lock_timeout_seconds,
+        )
+
 
 def _execution_session_scope(context: WorkerExecutionContext | None):
     return context.session_scope_factory() if context is not None else session_scope()
@@ -1785,20 +1802,11 @@ def _build_verified_contract_content(
         if current_external_account_id != target.approved_external_account_id:
             raise ValueError("contract target external identity changed")
 
-    matching_approvals = [
-        approval
-        for approval in plan.approval_requests
-        if approval.status == "approved" and approval.plan_digest == plan.plan_digest
-    ]
-    if len(matching_approvals) != 1:
-        raise ValueError("contract approval is missing")
-    approval = matching_approvals[0]
-    if (
-        approval.decided_by_type != "human"
-        or approval.decided_at is None
-        or approval.decided_by in {approval.requested_by, plan.created_by}
-    ):
-        raise ValueError("contract approval is not independent")
+    from ..agent_contract.creator_publication import DIRECT_AUTHORITY, verify_delegation
+    if plan.created_by_type == DIRECT_AUTHORITY:
+        verify_delegation(session, plan, target, account)
+    else:
+        _verify_independent_approval(plan)
     content = publish_content_from_snapshot(snapshot)
     content.approved_publisher_kind = target.execution.renderer.publisher_kind
     content.approved_renderer_payload_digest = target.execution.payload_digest
@@ -1814,6 +1822,23 @@ def _build_verified_contract_content(
         for asset in snapshot.assets
     ]
     return content
+
+
+def _verify_independent_approval(plan):
+    matching_approvals = [
+        approval
+        for approval in plan.approval_requests
+        if approval.status == "approved" and approval.plan_digest == plan.plan_digest
+    ]
+    if len(matching_approvals) != 1:
+        raise ValueError("contract approval is missing")
+    approval = matching_approvals[0]
+    if (
+        approval.decided_by_type != "human"
+        or approval.decided_at is None
+        or approval.decided_by in {approval.requested_by, plan.created_by}
+    ):
+        raise ValueError("contract approval is not independent")
 
 
 def _pre_publish_check(
