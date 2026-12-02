@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Monitor } from "lucide-react"
+import { BookOpen, BookmarkPlus, Check, ChevronDown, FlaskConical, Monitor, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { FieldSelect, SelectItem } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
@@ -32,8 +32,9 @@ function WritingPreview({topicId, settings}: {topicId: number; settings: Writing
   const sameInput = JSON.stringify(input) === JSON.stringify(preview.variables)
   const usable = settings.audience.trim() || settings.instructions.trim() || settings.roles.trim()
     || settings.columns.length || settings.default_voice
-  return <details className="space-y-2">
-    <summary className="cursor-pointer font-medium">用示例稿预览写作规则</summary>
+  return <details className="settings-disclosure">
+    <summary><FlaskConical/>用示例稿预览写作规则<ChevronDown/></summary>
+    <div className="disclosure-body">
     <label className="grid gap-1">示例稿原文<Textarea rows={4} maxLength={6000} value={sample}
       onChange={e=>setSample(e.target.value)}/></label>
     <p className="settings-note">试写会把这段示例和表单中的规则交给工作台配置的模型。</p>
@@ -44,10 +45,13 @@ function WritingPreview({topicId, settings}: {topicId: number; settings: Writing
       <h3 className="font-medium">试写结果</h3><p className="whitespace-pre-wrap">{preview.data.body}</p>
       <p className="settings-note">{preview.data.explanation}</p>
     </div>}
+    </div>
   </details>
 }
 
-function SettingsForm({ topicId, current, voices, onSaved }: { topicId: number; current: Snapshot; voices: WritingVoice[]; onSaved: (revision: number) => void }) {
+function SettingsForm({ topicId, current, voices, isSaved, onSaved }: {
+  topicId: number; current: Snapshot; voices: WritingVoice[]; isSaved: boolean; onSaved: (revision: number) => void
+}) {
   const [form, setForm] = useState(current.settings)
   const [columns, setColumns] = useState(form.columns.join("\n"))
   const settings = {...form, writing_agent: current.settings.writing_agent, columns: columns.split("\n").map(v=>v.trim()).filter(Boolean)}
@@ -57,21 +61,27 @@ function SettingsForm({ topicId, current, voices, onSaved }: { topicId: number; 
       body: JSON.stringify({ revision: current.revision, settings }) }),
     onSuccess: data => { onSaved(data.revision); cache.setQueryData(profileQuery(topicId).queryKey, data) },
   })
-  return <form className="settings-form" onSubmit={e=>{ e.preventDefault(); save.mutate() }}
-    onChange={()=>onSaved(-1)}>
-    <label>目标读者<Input maxLength={2000} value={form.audience} onChange={e=>setForm({...form, audience:e.target.value})}/></label>
-    <label>栏目（每行一个）<Textarea rows={3} value={columns} onChange={e=>setColumns(e.target.value)}/></label>
-    <label>写作要求<Textarea rows={4} maxLength={20000} value={form.instructions} onChange={e=>setForm({...form,instructions:e.target.value})}/></label>
-    <label>编辑角色说明<Textarea rows={2} maxLength={4000} value={form.roles} onChange={e=>setForm({...form,roles:e.target.value})}/></label>
+  const dirty = JSON.stringify(settings) !== JSON.stringify(current.settings)
+  return <form className="settings-form" onSubmit={e=>{ e.preventDefault(); if (dirty && !save.isPending) save.mutate() }}>
+    <fieldset className="writing-fields" disabled={save.isPending} onChange={()=>onSaved(-1)}>
+    <label>目标读者<Input maxLength={2000} placeholder="这篇内容写给谁" value={form.audience} onChange={e=>setForm({...form, audience:e.target.value})}/></label>
     <div><label htmlFor="default-writing-voice">默认文风</label>
       <FieldSelect id="default-writing-voice" value={form.default_voice || "none"} onValueChange={v=>{onSaved(-1); setForm({...form,default_voice:v==="none"?null:v})}}>
         <SelectItem value="none">每篇稿件单独选择</SelectItem>
         {voices.map(v=><SelectItem key={v.version} value={v.version}>{v.name} · {v.version.slice(0,8)}</SelectItem>)}
       </FieldSelect></div>
+    <label className="full-field">写作要求<Textarea rows={4} maxLength={20000} placeholder="写下稿件需要遵循的结构、语气或用词要求" value={form.instructions} onChange={e=>setForm({...form,instructions:e.target.value})}/></label>
+    <div><div className="field-caption"><label htmlFor="writing-columns">栏目</label><small id="columns-hint">每行一个</small></div>
+      <Textarea id="writing-columns" aria-describedby="columns-hint" rows={3} value={columns} onChange={e=>setColumns(e.target.value)}/></div>
+    <label>编辑角色说明<Textarea rows={3} maxLength={4000} placeholder="编辑应从什么角度审阅稿件" value={form.roles} onChange={e=>setForm({...form,roles:e.target.value})}/></label>
+    </fieldset>
     <WritingPreview topicId={topicId} settings={settings}/>
-    <div className="flex flex-wrap gap-2"><Button disabled={save.isPending}>保存写作设置</Button>
-      {save.isError && <Button variant="outline" type="button" onClick={()=>cache.invalidateQueries({queryKey:profileQuery(topicId).queryKey})}>重新载入</Button>}</div>
     <QueryError error={save.error}/>
+    <div className="settings-actions">
+      <span className="save-state" role="status">{dirty ? "有未保存的更改" : isSaved && <><Check/>写作设置已保存。</>}</span>
+      {save.isError && <Button variant="outline" type="button" onClick={()=>cache.invalidateQueries({queryKey:profileQuery(topicId).queryKey})}>重新载入</Button>}
+      <Button disabled={save.isPending || !dirty}>{save.isPending ? "正在保存…" : "保存写作设置"}</Button>
+    </div>
   </form>
 }
 
@@ -84,8 +94,8 @@ function SaveTemplate({ topicId, current, voices }: { topicId: number; current: 
     mutationFn: () => post<Template>(`/topics/${topicId}/writing-templates`, { name, fields: selected, revision: current.revision }),
     onSuccess: () => { setName(""); setSelected([]); return cache.invalidateQueries({queryKey:["writing-templates"]}) },
   })
-  return <details className="mt-4"><summary className="cursor-pointer font-medium">另存为创作模板</summary>
-    <form className="settings-form mt-3" onSubmit={e=>{e.preventDefault(); save.mutate()}}>
+  return <details className="settings-disclosure template-disclosure"><summary><BookmarkPlus/>另存为创作模板<ChevronDown/></summary>
+    <form className="settings-form disclosure-body" onSubmit={e=>{e.preventDefault(); save.mutate()}}>
       <label>模板名称<Input value={name} maxLength={128} onChange={e=>setName(e.target.value)} required/></label>
       <fieldset className="space-y-2"><legend>选择要复制的已保存设置</legend>
         {keys.map(key=><div key={key}><label className="flex items-center gap-2">
@@ -118,13 +128,16 @@ export function LocalAgentPanel({ topicId }: { topicId: number }) {
   })
   return <section className="panel settings-section">
     <header><Monitor aria-hidden="true"/><h2>本机 Agent</h2></header>
-    <p role="status">Codex · {codex.isFetching ? "检测中…" : codex.data?.message ?? "检测失败"}</p>
-    {profile.data && <p className="settings-note">本项目写稿使用{active ? "本机 Codex" : "工作台默认模型"}。</p>}
-    <div className="mt-3 flex flex-wrap gap-2">
+    <div className="agent-runtime"><div><strong>Codex</strong>
+      {profile.data && <p className="field-hint">本项目写稿使用{active ? "本机 Codex" : "工作台默认模型"}。</p>}</div>
+      <span className="runtime-state" data-ready={!codex.isFetching && codex.data?.state === "ready"} role="status">
+        {codex.isFetching ? "检测中…" : codex.data?.message ?? "检测失败"}</span>
+    </div>
+    <div className="agent-runtime-actions">
       <Button disabled={!profile.data || change.isPending || (!active && codex.data?.state !== "ready")}
         onClick={() => profile.data && change.mutate(profile.data)}>
         {active ? "恢复工作台默认模型" : "用于本项目写稿"}</Button>
-      <Button variant="outline" disabled={codex.isFetching} onClick={() => void codex.refetch()}>重新检测</Button>
+      <Button variant="outline" disabled={codex.isFetching} onClick={() => void codex.refetch()}><RefreshCw/>重新检测</Button>
     </div><QueryError error={codex.error || profile.error || change.error}/>
   </section>
 }
@@ -135,9 +148,10 @@ export function ProjectWritingPanel({ topicId }: { topicId: number }) {
   const voices = useQuery({queryKey:["voices",topicId],queryFn:()=>api.voices(topicId)})
   return <section className="panel settings-section"><header><BookOpen aria-hidden="true"/><h2>项目写作设置</h2></header>
     <QueryError error={query.error || voices.error}/>
+    {(query.isPending || voices.isPending) && <p className="settings-note" role="status">正在载入写作设置…</p>}
     {query.data && voices.data && <>
-      <SettingsForm key={JSON.stringify({...query.data.settings, writing_agent: undefined})} topicId={topicId} current={query.data} voices={voices.data} onSaved={setSaved}/>
-      {saved===query.data.revision && <p role="status">写作设置已保存。</p>}
+      <SettingsForm key={JSON.stringify({...query.data.settings, writing_agent: undefined})} topicId={topicId} current={query.data}
+        voices={voices.data} isSaved={saved===query.data.revision} onSaved={setSaved}/>
       <SaveTemplate key={"template:"+query.data.revision} topicId={topicId} current={query.data} voices={voices.data}/>
     </>}
   </section>

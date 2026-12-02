@@ -5,7 +5,8 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -140,13 +141,13 @@ def update_account(session: Session, account_id: int, data) -> AccountOut:
 
 
 def delete_account(session: Session, account_id: int) -> bool:
-    a = session.get(Account, account_id)
-    if a is None:
-        return False
-    if session.query(PublishJob.id).filter(PublishJob.account_id == account_id).first():
-        raise ValueError("账号已有发布记录，不能删除；请停用或归档账号")
-    session.delete(a)
-    return True
+    # Execute here so that foreign key conflicts reach the caller before it
+    # reports success. This covers concurrent jobs, exports and inbox transfers.
+    try:
+        result = session.execute(delete(Account).where(Account.id == account_id))
+    except IntegrityError as exc:
+        raise ValueError("账号已有发布记录（含待执行的排期）、导出记录或素材交付记录，需保留此账号以便查阅。") from exc
+    return result.rowcount == 1
 
 
 def list_accounts(session: Session, platform=None, by_topic: int | None = None) -> list[AccountOut]:

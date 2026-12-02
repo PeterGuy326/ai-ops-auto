@@ -107,7 +107,9 @@ export function CreateAccountForm({
 
       <div className="space-y-2">
         <Label htmlFor="platform-identifier">平台账号标识</Label>
-        <Input id="platform-identifier" maxLength={128} placeholder="例如公众号原始 ID" value={identifier} onChange={e => setIdentifier(e.target.value)}/>
+        <Input id="platform-identifier" maxLength={128}
+          placeholder={platform === "douyin" ? "例如个人主页上的抖音号" : platform === "wechat_mp" ? "例如公众号原始 ID" : "填写平台显示的账号标识"}
+          value={identifier} onChange={e => setIdentifier(e.target.value)}/>
       </div>
       <div className="space-y-2">
         <Label htmlFor="account-topic">
@@ -161,7 +163,7 @@ export function CreateAccountForm({
           </Button>
         )}
         <Button type="submit" disabled={mut.isPending}>
-          {mut.isPending ? "登记中…" : browserLogin ? "登记并打开登录窗口" : "创建账号"}
+          {mut.isPending ? "登记中…" : browserLogin ? "登记并打开登录窗口" : "登记账号"}
         </Button>
       </div>
     </form>

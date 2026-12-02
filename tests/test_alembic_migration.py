@@ -396,6 +396,56 @@ def _insert_legacy_asset(conn: sqlite3.Connection, article_id: int) -> int:
     return int(asset_id)
 
 
+def test_account_id_migration_preserves_referenced_rows_and_index(tmp_db: Path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    previous, revision = "92c3e5f709ab", "a4d6732b9e10"
+    result = _run_alembic(["upgrade", previous], tmp_db)
+    assert result.returncode == 0, result.stderr
+    with _open_db(tmp_db) as conn:
+        article, account, job = _insert_legacy_job(conn)
+        conn.execute(
+            "INSERT INTO edition_exports (article_id, account_id, title, version, created_at) "
+            "VALUES (?, ?, 'delivery', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", (article, account),
+        )
+        conn.execute(
+            "INSERT INTO tiktok_inbox_transfers (article_id, account_id, sha256, state) "
+            "VALUES (?, ?, ?, 'sent')", (article, account, "f" * 64),
+        )
+        saved_account = conn.execute("SELECT * FROM accounts").fetchone()
+        indexes = _named_index_columns(conn, "accounts")
+
+    def enable_fks(connection, _record):
+        connection.execute("PRAGMA foreign_keys = ON")
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_db}")
+    cfg = Config(str(_REPO_ROOT / "alembic.ini"))
+    event.listen(Engine, "connect", enable_fks)
+    try:
+        for action, target, autoincrement in (
+            (command.upgrade, revision, True),
+            (command.downgrade, previous, False),
+            (command.upgrade, revision, True),
+        ):
+            action(cfg, target)
+            with _open_db(tmp_db) as conn:
+                ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'accounts'").fetchone()[0]
+                assert ("AUTOINCREMENT" in ddl.upper()) == autoincrement
+                if autoincrement:
+                    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name='accounts'").fetchone() == (account,)
+                assert conn.execute("SELECT * FROM accounts").fetchone() == saved_account
+                assert _named_index_columns(conn, "accounts") == indexes
+                assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+                assert conn.execute("SELECT account_id FROM publish_jobs WHERE id=?", (job,)).fetchone() == (account,)
+                assert conn.execute("SELECT account_id FROM edition_exports").fetchone() == (account,)
+                assert conn.execute("SELECT account_id FROM tiktok_inbox_transfers").fetchone() == (account,)
+    finally:
+        event.remove(Engine, "connect", enable_fks)
+
+
 def test_agent_contract_schema_and_constraints_after_migration(tmp_db: Path) -> None:
     result = _run_alembic(["upgrade", "head"], tmp_db)
     assert result.returncode == 0, f"upgrade 失败: {result.stderr}"

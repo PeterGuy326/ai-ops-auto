@@ -240,6 +240,12 @@ def _summarize_schema_diffs(diffs: list[Any]) -> str:
     return ", ".join(sorted(labels)) or "schema differences"
 
 
+_REUSABLE_ACCOUNT_IDS = (
+    "The SQLite accounts table lacks AUTOINCREMENT. Verify the database's original "
+    "Alembic revision, stamp that revision, then run alembic upgrade head."
+)
+
+
 def _inspect_unversioned_schema() -> tuple[str, str | None]:
     """Classify a database whose Alembic revision is absent.
 
@@ -296,6 +302,14 @@ def _inspect_unversioned_schema() -> tuple[str, str | None]:
             diffs = compare_metadata(context, Base.metadata)
             if diffs:
                 return "unsafe", f"metadata mismatch: {_summarize_schema_diffs(diffs)}"
+            if conn.dialect.name == "sqlite":
+                # Alembic reflection does not compare SQLite's AUTOINCREMENT
+                # property. Stamping an old accounts table would allow ID reuse.
+                ddl = conn.exec_driver_sql(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'accounts'"
+                ).scalar_one()
+                if "AUTOINCREMENT" not in ddl.upper():
+                    return "unsafe", _REUSABLE_ACCOUNT_IDS
             return "current", None
     finally:
         eng.dispose()
@@ -368,13 +382,16 @@ def try_auto_upgrade(dry_run: bool = False, force: bool = False) -> dict:
         if from_rev is None:
             unversioned_state, unversioned_error = _inspect_unversioned_schema()
             if unversioned_state == "unsafe":
+                reason = "unsafe unversioned schema refused"
+                if unversioned_error == _REUSABLE_ACCOUNT_IDS:
+                    reason += ". " + _REUSABLE_ACCOUNT_IDS
                 return {
                     "attempted": False,
                     "from_rev": None,
                     "to_rev": to_rev,
                     "ok": False,
                     "error": unversioned_error,
-                    "reason": "unsafe unversioned schema refused",
+                    "reason": reason,
                 }
 
         if dry_run:

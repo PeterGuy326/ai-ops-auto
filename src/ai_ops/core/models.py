@@ -201,7 +201,11 @@ class Asset(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
-    __table_args__ = (Index("uq_accounts_platform_identifier", "platform", "platform_identifier", unique=True),)
+    __table_args__ = (
+        Index("uq_accounts_platform_identifier", "platform", "platform_identifier", unique=True),
+        # Publisher login directories and approved targets are scoped by account ID.
+        {"sqlite_autoincrement": True},
+    )
 
     platform_identifier: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 

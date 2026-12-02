@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Cable } from "lucide-react"
+import { Cable, ChevronDown, KeyRound, RefreshCw, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -12,6 +12,8 @@ const labels = { read: "读稿和文风", create: "新建草稿", revise: "提�
   model: "允许按需调用工作台模型（使用工作台额度）", publish_wechat: "允许直接公开发表到本项目的公众号（不群发）",
   remote: "允许云端 Agent 远程连接" }
 type Permission = keyof typeof labels
+const basicPermissions = ["read", "create", "revise"] as const
+const extendedPermissions = ["model", "publish_wechat", "remote"] as const
 type Connection = { id: number; name: string; topic_id: number; permissions: Permission[]; revoked: boolean }
 type Credentials = Connection & { command: string; token: string; remote_url: string | null }
 type Pilot = { remote_url: string | null; connections: number; connected: number; drafting_connections: number
@@ -34,9 +36,9 @@ function WechatCredentials({ base }: { base: string }) {
     }),
     onSuccess: () => { setSecret(""); void accounts.refetch() },
   })
-  return <details className="mt-3" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium">配置公众号发表接口</summary>
-    <form className="settings-form mt-3" onSubmit={e=>{e.preventDefault(); save.mutate()}}>
+  return <details className="settings-disclosure connection-section" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary><KeyRound/>配置公众号发表接口<ChevronDown/></summary>
+    <form className="settings-form disclosure-body" onSubmit={e=>{e.preventDefault(); save.mutate()}}>
       {accounts.data?.accounts.length === 0 && <p className="settings-note">请先在账号管理为本项目添加公众号。</p>}
       <Label htmlFor="public-account">公众号</Label>
       <FieldSelect id="public-account" value={id} placeholder="选择本项目的公众号" disabled={save.isPending}
@@ -104,7 +106,7 @@ async function verifyLocal(grant: Credentials) {
   return data.projects
 }
 
-export function AgentConnections({ topicId }: { topicId: number }) {
+export function AgentConnections({ topicId, projectName }: { topicId: number; projectName: string }) {
   const base = `/topics/${topicId}/agent-connections`
   const key = ["agent-connections", topicId]
   const cache = useQueryClient()
@@ -156,23 +158,53 @@ export function AgentConnections({ topicId }: { topicId: number }) {
     try { await navigator.clipboard.writeText(value); setCopyStatus(message) }
     catch { setCopyStatus("剪贴板不可用，请在下方展开并手动复制。") }
   }
+  function permissionOption(permission: Permission) {
+    const disabled = (permission === "remote" && !pilot.data?.remote_url) ||
+      (permission === "model" && !permissions.some(p => p === "create" || p === "revise"))
+    return <label className="permission-option" key={permission}>
+      <input type="checkbox" checked={permissions.includes(permission)} disabled={disabled}
+        onChange={event => toggle(permission, event.target.checked)}/>
+      <span>{labels[permission]}</span>
+    </label>
+  }
   return <section className="panel settings-section">
     <header><Cable aria-hidden="true"/><h2>连接我的 Agent</h2></header>
+    <section className="mb-5 rounded-lg border p-4 text-sm leading-6" aria-labelledby="mcp-quickstart">
+      <h3 id="mcp-quickstart" className="mb-2 font-semibold">MCP 快捷连接</h3>
+      <ol className="list-decimal space-y-1.5 pl-5">
+        <li><strong>创建连接。</strong> 在下方给 Agent 命名，勾选它在「{projectName}」需要的权限，点击「创建连接」。</li>
+        <li><strong>复制配置。</strong> 本机 Codex 选择「个人配置，含令牌」，将配置段加入个人目录的 <code>.codex/config.toml</code>；其他本机客户端可选通用 MCP（JSON）。令牌仅在创建时显示，请在离开前保存。</li>
+        <li><strong>在 Agent 中验证。</strong> 重新加载 MCP 后，向 Agent 发送「调用 creator_workspace 的 <code>list_projects</code>」。返回「{projectName}」即表示已接通本项目。</li>
+      </ol>
+      <details className="mt-3">
+        <summary className="cursor-pointer font-medium">远程接入、公众号发表与令牌排查</summary>
+        <ul className="mt-2 list-disc space-y-1.5 pl-5">
+          <li>云端 Agent 需在「扩展权限」勾选远程连接。创建后将远程地址和 Bearer 令牌填入支持 Streamable HTTP 的客户端。</li>
+          <li>若要发表到公众号，需勾选直接发表权限，并在「配置公众号发表接口」为目标账号配置发表凭据。只将稿件存入内容库时，勾选「新建草稿」即可。</li>
+          <li>若 Agent 返回 <code>missing_token</code>，请确认启动客户端时已设置 <code>AI_OPS_TOKEN</code>，或使用含令牌的个人配置，再重新加载 MCP。</li>
+        </ul>
+      </details>
+    </section>
     <form className="settings-form" onSubmit={e => { e.preventDefault(); add.mutate() }}>
-      <Label htmlFor="agent-name">连接名称</Label><Input id="agent-name" required maxLength={128} value={name} onChange={e => setName(e.target.value)}/>
-      <fieldset className="space-y-2"><legend>允许在当前项目执行</legend>
-        {(Object.keys(labels) as Permission[]).map(p => <label className="flex items-center gap-2" key={p}>
-          <input type="checkbox" checked={permissions.includes(p)} onChange={e => toggle(p, e.target.checked)}
-            disabled={(p === "remote" && !pilot.data?.remote_url) || (p === "model" && !permissions.some(v => v === "create" || v === "revise"))}/>{labels[p]}
-        </label>)}
+      <div className="settings-field"><Label htmlFor="agent-name">连接名称</Label>
+        <Input id="agent-name" required maxLength={128} placeholder="我的写作 Agent" value={name} onChange={e => setName(e.target.value)}/></div>
+      <fieldset><legend>基础权限</legend>
+        <div className="permission-grid">{basicPermissions.map(permissionOption)}</div>
       </fieldset>
-      {pilot.data && !pilot.data.remote_url && <p className="settings-note">启用远程连接时，请为工作台设置 CREATOR_MCP_PUBLIC_ORIGIN 并重启服务。本机 Agent 可直接使用 stdio。</p>}
-      <Button disabled={add.isPending || !name.trim() || !permissions.some(p => p === "read" || p === "create")}>{add.isPending ? "正在创建…" : "创建连接"}</Button>
+      <details className="settings-disclosure"><summary><ShieldCheck/>扩展权限<ChevronDown/></summary>
+        <div className="disclosure-body">
+          {extendedPermissions.map(permissionOption)}
+          {pilot.data && !pilot.data.remote_url && <p className="settings-note">启用远程连接时，请为工作台设置 CREATOR_MCP_PUBLIC_ORIGIN 并重启服务。本机 Agent 可直接使用 stdio。</p>}
+        </div>
+      </details>
       <QueryError error={add.error}/>
+      <div className="settings-actions"><span className="field-hint">已选择 {permissions.length} 项权限</span>
+        <Button disabled={add.isPending || !name.trim() || !permissions.some(p => p === "read" || p === "create")}>{add.isPending ? "正在创建…" : "创建连接"}</Button>
+      </div>
     </form>
     {(permissions.includes("publish_wechat") || list.data?.some(c=>!c.revoked && c.permissions.includes("publish_wechat"))) &&
       <WechatCredentials base={base}/>}
-    {credentials && config && <div className="mt-4 space-y-3">
+    {credentials && config && <div className="connection-config">
       <strong>{credentials.name}</strong>
       <div className="grid gap-1"><Label htmlFor="agent-client-format">客户端配置</Label>
         <FieldSelect id="agent-client-format" value={clientFormat} onValueChange={v=>{setClientFormat(v as Format); setCopyStatus(""); test.reset()}}>
@@ -203,9 +235,9 @@ export function AgentConnections({ topicId }: { topicId: number }) {
       <div><strong>{c.name}</strong><small>{c.permissions.map(p=>labels[p]).join("、")}</small></div>
       {c.revoked ? <span>已撤销</span> : <Button variant="outline" disabled={revoke.isPending} onClick={()=>revoke.mutate(c.id)}>撤销连接</Button>}
     </div>)}
-    <div className="mt-4 space-y-2"><div className="flex items-center justify-between gap-2">
+    <div className="connection-section connection-usage"><div className="flex flex-wrap items-center justify-between gap-2">
       <h3>项目 Agent 使用情况</h3>
-      <Button variant="outline" size="sm" disabled={pilot.isFetching} onClick={() => void pilot.refetch()}>刷新统计</Button>
+      <Button variant="outline" size="sm" disabled={pilot.isFetching} onClick={() => void pilot.refetch()}><RefreshCw/>刷新统计</Button>
     </div><QueryError error={pilot.error}/>
     {pilot.data && (pilot.data.connected === 0 ? <p className="settings-note">尚无成功接通或创作记录。</p> : <>
       <p>已接通 {pilot.data.connected} 个连接，其中 {pilot.data.drafting_connections} 个已存稿。</p>

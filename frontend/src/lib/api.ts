@@ -383,6 +383,7 @@ export const api = {
   heatRank: (limit = 10) => request<Topic[]>(`/topics/heat-rank?limit=${limit}`),
   accounts: (topicId?: number | null) => listAccounts(topicId),
   createAccount,
+  deleteAccount: (id: number) => request<{ok: boolean; deleted: number}>(`/accounts/${id}`, {method: "DELETE"}),
   loginAccount: async (id: number) => {
     const result = await request<{ok: boolean; error: string | null}>(`/accounts/${id}/login`, {method: "POST"})
     if (!result.ok) throw new Error(result.error ?? "登录未成功")
