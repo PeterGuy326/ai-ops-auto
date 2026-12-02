@@ -132,7 +132,7 @@ def test_init_db_script_defaults_to_real_alembic_path(tmp_path):
     _assert_database_at_head(db_url)
 
 
-def test_docker_entrypoint_uses_safe_initializer(tmp_path):
+def test_docker_entrypoint_uses_safe_initializer(tmp_path, entrypoint_bash):
     repo_root = Path(__file__).resolve().parent.parent
     db_url = _sqlite_url(tmp_path / "entrypoint.db")
     env = os.environ.copy()
@@ -141,7 +141,7 @@ def test_docker_entrypoint_uses_safe_initializer(tmp_path):
     env.pop("SKIP_MIGRATIONS", None)
 
     result = subprocess.run(
-        ["bash", str(repo_root / "docker-entrypoint.sh"), "true"],
+        [entrypoint_bash, "./docker-entrypoint.sh", "true"],
         cwd=repo_root,
         env=env,
         text=True,

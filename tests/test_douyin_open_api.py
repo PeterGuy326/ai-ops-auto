@@ -834,43 +834,40 @@ def test_registry_gate_and_priority_over_sau(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_unreadable_video_is_a_plain_failure(tmp_path, monkeypatch):
+def test_unreadable_video_is_a_plain_failure(tmp_path, monkeypatch, deny_file_reads):
     root = tmp_path / "assets"
     root.mkdir()
     video = root / "locked.mp4"
     video.write_bytes(b"\x00" * 64)
     monkeypatch.setattr(settings, "douyin_open_api_asset_root", root)
     monkeypatch.setattr(settings, "douyin_open_api_timeout_seconds", 5)
-    video.chmod(0)
+    deny_file_reads(video)
     router = _Router().on(m._UPLOAD_VIDEO_PATH, _never_called)
 
     result = asyncio.run(_publisher(router).publish(1, dict(CREDENTIAL), _content(str(video))))
 
-    video.chmod(0o644)  # let tmp_path clean up
     assert result.success is False
     assert result.outcome_uncertain is False
     assert result.retryable is False
     assert router.calls == []
 
 
-def test_video_removed_after_the_upload_does_not_affect_the_write(assets):
+def test_video_removed_after_the_upload_does_not_affect_the_write(assets, monkeypatch):
     # The write path must not touch the file again once the bytes are sent.
     victim = assets / "gone.mp4"
     victim.write_bytes(b"\x00" * 64)
 
-    def upload_then_vanish(request: httpx.Request) -> httpx.Response:
+    router = _Router().on(m._UPLOAD_VIDEO_PATH, _upload_ok()).on(m._CREATE_VIDEO_PATH, _ok(item_id=ITEM_ID))
+    publisher = _publisher(router)
+    upload = publisher._upload_direct
+
+    async def upload_then_vanish(*args):
+        result = await upload(*args)
         victim.unlink()
-        return _upload_ok()
+        return result
 
-    router = (
-        _Router()
-        .on(m._UPLOAD_VIDEO_PATH, upload_then_vanish)
-        .on(m._CREATE_VIDEO_PATH, _ok(item_id=ITEM_ID))
-    )
-
-    result = asyncio.run(
-        _publisher(router).publish(1, dict(CREDENTIAL), _content(str(victim)))
-    )
+    monkeypatch.setattr(publisher, "_upload_direct", upload_then_vanish)
+    result = asyncio.run(publisher.publish(1, dict(CREDENTIAL), _content(str(victim))))
 
     assert result.success is True
     assert result.platform_post_id == ITEM_ID

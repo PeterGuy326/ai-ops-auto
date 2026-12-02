@@ -5,10 +5,11 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 import json
 import socket
+import sys
 
 import httpx
 import httpx2
-from mcp import Client
+from mcp import Client, StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 import pytest
 import uvicorn
@@ -28,6 +29,7 @@ from tests.test_ui_auth_security import ui_app as ui_app
 async def loopback_server(monkeypatch):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
+        listener.setblocking(False)
         origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
         monkeypatch.setattr(settings, "creator_mcp_public_origin", origin)
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_config=None, access_log=False, ws="none"))
@@ -36,11 +38,32 @@ async def loopback_server(monkeypatch):
             try:
                 async with asyncio.timeout(5):
                     while not server.started:
+                        if task.done():
+                            task.result()
+                            raise RuntimeError("loopback server exited before startup")
                         await asyncio.sleep(0.02)
                 yield origin
             finally:
                 server.should_exit = True
                 await asyncio.wait_for(task, 5)
+
+
+@pytest.mark.asyncio
+async def test_creator_stdio_reads_project_over_loopback(project_workspace, monkeypatch):
+    web, _ = project_workspace
+    async with loopback_server(monkeypatch) as origin:
+        grant, _ = open_connection(web, ["read"])
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=["-c", "from ai_ops.agent_contract.mcp_server import main; main()"],
+            env={"AI_OPS_MCP_PROFILE": "creator", "AI_OPS_URL": origin,
+                 "AI_OPS_TOKEN": grant["token"], "PYTHONUTF8": "1"},
+        )
+        async with Client(stdio_client(server), read_timeout_seconds=15) as agent:
+            assert "list_projects" in {tool.name for tool in (await agent.list_tools()).tools}
+            result = await agent.call_tool("list_projects", {})
+            assert not result.is_error
+            assert result.structured_content["projects"] == [{"id": 1, "name": "家常菜"}]
 
 
 class OfflineWriter:

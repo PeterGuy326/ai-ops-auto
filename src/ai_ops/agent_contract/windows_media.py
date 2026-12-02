@@ -21,6 +21,7 @@ import win32security as security
 
 from .assets import (
     AssetIntegrityError,
+    AssetSourceRejectedError,
     AssetTooLargeError,
     AssetVaultConfigurationError,
     AssetVaultStorageError,
@@ -31,6 +32,7 @@ from .assets import (
     _SAFE_STORAGE_SUFFIX_RE,
     _validated_max_bytes,
     _validated_record,
+    _source_relative_path,
 )
 
 
@@ -120,7 +122,7 @@ def _lock_root(stack, value, create):
     return root, owner
 
 
-def _file_reader(path, owner):
+def _file_reader(path, owner=None):
     h = win32file.CreateFile(
         str(path),
         flags.GENERIC_READ,
@@ -138,11 +140,42 @@ def _file_reader(path, owner):
             or Path(win32file.GetFinalPathNameByHandle(h, 0).removeprefix("\\\\?\\")) != path
         ):
             raise AssetIntegrityError("素材文件身份无效")
-        _private(h, owner, False)
+        if owner is not None:
+            _private(h, owner, False)
         fd = msvcrt.open_osfhandle(h.Detach(), os.O_RDONLY | os.O_BINARY)
         return os.fdopen(fd, "rb")
     finally:
         h.Close()
+
+
+@contextmanager
+def import_reader(source, import_root, limit):
+    """Pin the entire local source path and deny writes while copying its bytes."""
+    with ExitStack() as stack:
+        root = Path(import_root).expanduser().absolute()
+        if not root.drive or root.drive.startswith("\\\\") or ".." in root.parts:
+            raise AssetVaultConfigurationError("asset import root is unavailable")
+        try:
+            for parent in (*reversed(root.parents), root):
+                _folder(stack, parent)
+        except (OSError, pywintypes.error, ValueError):
+            raise AssetVaultConfigurationError("asset import root is unavailable") from None
+        _, relative = _source_relative_path(source, root)
+        try:
+            path = root / relative
+            for part in relative.parts:
+                if ":" in part or Path(part).is_reserved() or part.endswith((" ", ".")):
+                    raise ValueError
+            for parent in reversed(relative.parents):
+                if parent.parts:
+                    _folder(stack, root / parent)
+            reader = stack.enter_context(_file_reader(path))
+            size = os.fstat(reader.fileno()).st_size
+        except (AssetIntegrityError, AssetVaultConfigurationError, OSError, pywintypes.error, ValueError):
+            raise AssetSourceRejectedError("asset source must be a non-symlink regular file") from None
+        if size > limit:
+            raise AssetTooLargeError("asset exceeds the configured size limit")
+        yield reader, size, relative
 
 
 def _check(reader, sha256, size, limit):
@@ -158,7 +191,7 @@ def _check(reader, sha256, size, limit):
     reader.seek(0)
 
 
-def open_verified(asset, root, max_bytes):
+def _open_record(asset, root, max_bytes):
     limit = _validated_max_bytes(max_bytes)
     sha, size, path = _validated_record(asset, max_bytes=limit)
     suffix = path.name.removeprefix(sha)
@@ -171,15 +204,19 @@ def open_verified(asset, root, max_bytes):
                 raise AssetIntegrityError("素材记录没有有效的内容地址")
             for parent in (root / "sha256", root / "sha256" / sha[:2], path.parent):
                 _folder(stack, parent, owner=owner)
-            reader = _file_reader(path, owner)
-            try:
-                _check(reader, sha, size, limit)
-            except BaseException:
-                reader.close()
-                raise
-            return OpenedVaultedAsset(sha, size, path, reader)
+            return OpenedVaultedAsset(sha, size, path, _file_reader(path, owner))
     except (OSError, pywintypes.error, ValueError):
         raise AssetIntegrityError("无法读取已校验的 Windows 素材") from None
+
+
+def open_verified(asset, root, max_bytes):
+    opened = _open_record(asset, root, max_bytes)
+    try:
+        _check(opened.handle, opened.sha256, opened.size_bytes, max_bytes)
+        return opened
+    except BaseException:
+        opened.close()
+        raise
 
 
 def _write_file(src, path, suffix, owner, root, stack, limit, *, content_addressed):
@@ -242,7 +279,7 @@ def _write_file(src, path, suffix, owner, root, stack, limit, *, content_address
 
 
 def store_stream(source, suffix, *, vault_root, max_bytes):
-    if not _SAFE_STORAGE_SUFFIX_RE.fullmatch(suffix):
+    if suffix and not _SAFE_STORAGE_SUFFIX_RE.fullmatch(suffix):
         raise AssetVaultStorageError("素材文件类型无效")
     limit = _validated_max_bytes(max_bytes)
     try:
@@ -272,7 +309,7 @@ def execution_copies(manifest, root, max_bytes):
             for index, item in enumerate(manifest):
                 dst = directory / f"{item.asset_type.value}-{index:03d}{item.storage_suffix}"
                 record = VaultedAsset(item.sha256, item.size_bytes, Path(item.storage_path))
-                with closing(open_verified(record, root, max_bytes)) as source:
+                with closing(_open_record(record, root, max_bytes)) as source:
                     copied = _write_file(
                         source.handle,
                         dst,

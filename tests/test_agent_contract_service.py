@@ -506,6 +506,7 @@ def test_service_bounds_an_unchecked_target_list_before_querying_accounts(contro
         ("x" * (MAX_STAGE_BODY_BYTES + 1), {}),
         ("bounded body", {"payload": "x" * (64 * 1024)}),
     ],
+    ids=["oversized-body", "oversized-extra"],
 )
 def test_plan_rejects_a_legacy_draft_outside_stage_snapshot_bounds(
     control_plane,
@@ -1159,6 +1160,7 @@ def test_decision_rejects_wrong_or_stale_review_digest(control_plane):
     ["body", "asset", "vault-bytes", "targets", "account-binding", "planned_for"],
 )
 def test_schedule_fails_closed_when_approved_snapshot_is_tampered(
+    replace_vault_bytes,
     control_plane,
     tamper,
 ):
@@ -1180,8 +1182,7 @@ def test_schedule_fails_closed_when_approved_snapshot_is_tampered(
         elif tamper == "vault-bytes":
             assert article.assets
             vault_path = Path(article.assets[0].local_path)
-            vault_path.chmod(0o600)
-            vault_path.write_bytes(b"replaced-after-human-approval")
+            replace_vault_bytes(vault_path, b"replaced-after-human-approval")
         elif tamper == "targets":
             persisted_plan.targets = [
                 {
@@ -1380,6 +1381,7 @@ async def test_worker_contains_plugin_renderer_system_exit_before_publish():
 
 
 def test_worker_defers_asset_byte_verification_to_final_materialization(
+    replace_vault_bytes,
     control_plane,
     monkeypatch,
 ):
@@ -1397,8 +1399,7 @@ def test_worker_defers_asset_byte_verification_to_final_materialization(
         assert article is not None and article.assets
         vault_path = Path(article.assets[0].local_path)
         approved_size = article.assets[0].size_bytes
-        vault_path.chmod(0o600)
-        vault_path.write_bytes(b"x" * approved_size)
+        replace_vault_bytes(vault_path, b"x" * approved_size)
 
     from ai_ops.scheduler import worker
 

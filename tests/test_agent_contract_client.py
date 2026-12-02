@@ -311,7 +311,7 @@ def test_schedule_and_metrics_derive_path_identifier_from_validated_body():
     ]
 
 
-def test_review_asset_download_is_streamed_verified_and_atomically_saved(tmp_path):
+def test_review_asset_download_is_streamed_verified_and_atomically_saved(tmp_path, assert_private_file):
     payload = b"exact-reviewed-asset-bytes"
     digest = hashlib.sha256(payload).hexdigest()
     seen: list[httpx.Request] = []
@@ -337,7 +337,7 @@ def test_review_asset_download_is_streamed_verified_and_atomically_saved(tmp_pat
         result = client.download_approval_asset("30", 61, destination)
 
     assert destination.read_bytes() == payload
-    assert destination.stat().st_mode & 0o777 == 0o600
+    assert_private_file(destination)
     assert result.approval_id == "30"
     assert result.asset_id == 61
     assert result.sha256 == digest
@@ -422,8 +422,13 @@ def test_review_asset_download_rejects_replaced_temporary_inode_without_deleting
         with pytest.raises(ClientError) as captured:
             client.download_approval_asset("30", 61, destination)
 
-    assert captured.value.code == "output_commit_failed"
-    assert destination.read_bytes() == b"unverified replacement"
+    if os.name == "nt":
+        # The open handle denies the attempted unlink before a link can be made.
+        assert captured.value.code == "output_write_error"
+        assert not destination.exists()
+    else:
+        assert captured.value.code == "output_commit_failed"
+        assert destination.read_bytes() == b"unverified replacement"
 
 
 def test_review_asset_download_cleans_its_output_when_post_link_stat_fails(
@@ -507,9 +512,12 @@ def test_review_asset_download_cleans_same_inode_after_post_link_verification_fa
         real_link(source, target, *args, **kwargs)
         linked = True
 
+    attempted = False
+
     def tamper_before_committed_stat(path, *args, **kwargs):
-        nonlocal tampered
-        if linked and not tampered and os.fspath(path) == os.fspath(destination):
+        nonlocal attempted, tampered
+        if linked and not attempted and os.fspath(path) == os.fspath(destination):
+            attempted = True
             with destination.open("ab") as output:
                 output.write(b"tamper")
             tampered = True
@@ -525,8 +533,13 @@ def test_review_asset_download_cleans_same_inode_after_post_link_verification_fa
         with pytest.raises(ClientError) as captured:
             client.download_approval_asset("30", 61, destination)
 
-    assert tampered is True
-    assert captured.value.code == "output_commit_failed"
+    assert attempted
+    if os.name == "nt":
+        assert not tampered  # Windows denies the concurrent writer.
+        assert captured.value.code == "output_write_error"
+    else:
+        assert tampered
+        assert captured.value.code == "output_commit_failed"
     assert not destination.exists()
     assert not list(tmp_path.glob(".ai-ops-approval-asset-*.tmp"))
 
@@ -623,6 +636,7 @@ def test_review_asset_download_requires_a_private_output_directory(tmp_path):
             "http_error",
         ),
     ],
+    ids=["encoded", "oversized-error"],
 )
 def test_review_asset_download_rejects_encoded_bytes_and_oversized_errors(
     tmp_path,

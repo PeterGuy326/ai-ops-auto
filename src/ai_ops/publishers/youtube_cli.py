@@ -25,6 +25,7 @@ import uuid
 import httpx
 
 from ..config import settings
+from ..core.private_files import protect_private_path
 from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.receipts import write_publish_receipt
@@ -365,11 +366,7 @@ class YoutubeUploaderPublisher(PublisherBase):
             try:
                 if path.stat().st_size > 1024 * 1024:
                     return False, f"YouTube {label} 文件异常过大", None, None
-                path.chmod(0o600)
-                if path.stat().st_mode & 0o077:
-                    return False, f"YouTube {label} 文件权限必须是 0600", None, None
-                if hasattr(os, "getuid") and path.stat().st_uid != os.getuid():
-                    return False, f"YouTube {label} 文件 owner 不属于当前进程", None, None
+                protect_private_path(path)
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError):
                 return False, f"YouTube {label} 文件不可读或不是合法 JSON", None, None

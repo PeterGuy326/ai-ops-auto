@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 from typing import Any, TypeVar
 from urllib.parse import quote
 
@@ -486,7 +485,8 @@ class AgentContractClient:
         output_committed = False
         expected_output_inode: tuple[int, int] | None = None
         try:
-            temp_fd, temp_name = tempfile.mkstemp(
+            from ..core.private_files import private_tempfile
+            temp_fd, temp_name = private_tempfile(
                 prefix=".ai-ops-approval-asset-",
                 suffix=".tmp",
                 dir=parent,
@@ -560,10 +560,6 @@ class AgentContractClient:
                         output.write(chunk)
                     output.flush()
                     os.fsync(output.fileno())
-                    try:
-                        os.fchmod(output.fileno(), 0o600)
-                    except OSError:
-                        pass
                 if total != expected_size or digest.hexdigest() != expected_sha256:
                     raise ClientError(
                         "asset_integrity_failed",
@@ -637,13 +633,13 @@ class AgentContractClient:
                 "Approval asset could not be saved",
             ) from None
         finally:
-            if output_linked and not output_committed and expected_output_inode is not None:
-                _unlink_if_inode_matches(output_path, expected_output_inode)
             if temp_fd >= 0:
                 try:
                     os.close(temp_fd)
                 except OSError:
                     pass
+            if output_linked and not output_committed and expected_output_inode is not None:
+                _unlink_if_inode_matches(output_path, expected_output_inode)
             if temp_path is not None:
                 try:
                     temp_path.unlink(missing_ok=True)

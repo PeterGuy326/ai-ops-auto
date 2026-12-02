@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 
 import httpx
 import pytest
@@ -1008,15 +1007,12 @@ def test_an_unsupported_video_type_is_refused(assets, name):
     _assert_pre_flight_failure(result, "受支持的本地视频")
 
 
-def test_an_unreadable_file_fails_before_the_network_without_raising(assets):
-    if os.geteuid() == 0:
-        pytest.skip("permission bits are not enforced for root")
+def test_an_unreadable_file_fails_before_the_network_without_raising(assets, deny_file_reads):
     video = assets / "locked.mp4"
     video.write_bytes(b"\x00" * 64)
-    video.chmod(0o000)
     cover = assets / "locked.jpg"
     cover.write_bytes(b"\xff\xd8\x00")
-    cover.chmod(0o000)
+    deny_file_reads(video, cover)
 
     router = _Router()
     result = _publish(router, _content(str(video), _cover(assets)))

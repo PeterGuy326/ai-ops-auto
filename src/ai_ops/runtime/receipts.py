@@ -173,8 +173,9 @@ def write_publish_receipt(
         if len(encoded) > _MAX_RECEIPT_BYTES:
             raise ValueError("redacted publish receipt exceeds size limit")
 
-        temp = job_dir / f".{operation_id}.{secrets.token_hex(8)}.tmp"
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        from ..core.private_files import private_tempfile
+        fd, filename = private_tempfile(dir=job_dir, prefix=f".{operation_id}.", suffix=".tmp")
+        temp = Path(filename)
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(encoded)

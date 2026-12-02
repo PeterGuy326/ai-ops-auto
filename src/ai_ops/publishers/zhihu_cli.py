@@ -26,6 +26,7 @@ import shutil
 import warnings
 
 from ..config import settings
+from ..core.private_files import protect_private_path
 from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.external_identity import (
     normalize_zhihu_external_account_id,
@@ -256,11 +257,8 @@ class ZhihuCliPublisher(PublisherBase):
             if profile.exists() and profile.is_symlink():
                 raise ValueError("知乎 CLI profile 目录不能是符号链接")
             profile.mkdir(mode=0o700, exist_ok=True)
-            try:
-                home.chmod(0o700)
-                profile.chmod(0o700)
-            except OSError:
-                pass
+            protect_private_path(home, directory=True)
+            protect_private_path(profile, directory=True)
         return home
 
     def _cookie_file(self, account_id: int) -> Path:

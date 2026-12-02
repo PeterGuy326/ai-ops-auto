@@ -19,9 +19,9 @@ import json
 import os
 import sys
 from pathlib import Path
-import tempfile
 
 from ..config import settings
+from ..core.private_files import private_tempfile, protect_private_path
 from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.browser_engine import build_subprocess_env
@@ -250,15 +250,11 @@ class SocialAutoUploadPublisher(PublisherBase):
         if not parent.is_relative_to(root) or path.is_symlink():
             raise ValueError("SAU cookie 路径不安全")
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            parent.chmod(0o700)
-        except OSError:
-            pass
+        protect_private_path(parent, directory=True)
         payload = json.dumps(credential, ensure_ascii=False, separators=(",", ":"))
-        fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=parent)
+        fd, temp_name = private_tempfile(prefix=f".{path.name}.", dir=parent)
         temp_path = Path(temp_name)
         try:
-            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(payload)
                 handle.flush()

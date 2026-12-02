@@ -25,6 +25,7 @@ RUN apt-get update \
         build-essential \
         curl \
         ca-certificates \
+        fonts-noto-cjk \
         tini \
     && rm -rf /var/lib/apt/lists/*
 

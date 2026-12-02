@@ -336,6 +336,8 @@ async def run_offline_demo(
     completed_summary: DemoRunSummary | None = None
     cleanup_performed = False
     try:
+        from ..core.private_files import protect_private_path
+        protect_private_path(db_path)
         engine, SessionLocal = _new_session_factory(db_path)
         Base.metadata.create_all(engine)
 

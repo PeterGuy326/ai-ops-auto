@@ -116,18 +116,27 @@ async def capture(story: Story, directory: Path, case_url: str | None) -> dict:
         return result
 
 
+class CJKFontUnavailable(ValueError):
+    """A readable Chinese font is required for a title card."""
+
+
 def font(size, bold=False):
     explicit = os.environ.get("TECH_NEWS_FONT")
     if explicit:
-        return ImageFont.truetype(explicit, size)
+        try:
+            return ImageFont.truetype(explicit, size)
+        except OSError:
+            raise CJKFontUnavailable("TECH_NEWS_FONT 指定的字体无法读取") from None
     face = "NotoSansCJK-Bold.ttc" if bold else "NotoSansCJK-Regular.ttc"
     for candidate in (
         Path("/usr/share/fonts/opentype/noto") / face,
+        Path("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
+        Path("/System/Library/Fonts/PingFang.ttc"),
         Path("C:/Windows/Fonts/msyh.ttc"),
     ):
         if candidate.is_file():
             return ImageFont.truetype(str(candidate), size)
-    raise ValueError("请通过 TECH_NEWS_FONT 指定中文字体文件")
+    raise CJKFontUnavailable("请通过 TECH_NEWS_FONT 指定中文字体文件")
 
 
 def lines(text, face, width):

@@ -74,7 +74,7 @@ def test_snapshot_is_strict_public_and_publisher_ready(tmp_path):
     assert content.exact_approval is True
 
 
-def test_snapshot_digest_binds_body_asset_order_and_bytes(tmp_path):
+def test_snapshot_digest_binds_body_asset_order_and_bytes(tmp_path, replace_vault_bytes):
     article, vault_root, vaulted = _article_with_vaulted_image(tmp_path)
     first = build_stored_content_snapshot(
         article,
@@ -90,8 +90,7 @@ def test_snapshot_digest_binds_body_asset_order_and_bytes(tmp_path):
     )
     assert stored_content_digest(first) != stored_content_digest(changed)
 
-    vaulted.vault_path.chmod(0o600)
-    vaulted.vault_path.write_bytes(b"replacement-image-bytes")
+    replace_vault_bytes(vaulted.vault_path, b"replacement-image-bytes")
     with pytest.raises(AssetIntegrityError):
         verify_stored_content_snapshot(
             first,

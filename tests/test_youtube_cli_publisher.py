@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -414,9 +415,9 @@ def test_feature_flag_registers_only_audited_youtube_cli(youtube_settings, monke
 
 
 def test_version_gate_accepts_only_the_audited_release(youtube_settings, tmp_path, monkeypatch):
-    fake = tmp_path / "youtubeuploader"
+    fake = tmp_path / ("youtubeuploader.cmd" if os.name == "nt" else "youtubeuploader")
     fake.write_text(
-        "#!/bin/sh\necho 'Youtubeuploader version: 1.25.4'\n",
+        ("@echo off\n" if os.name == "nt" else "#!/bin/sh\n") + "echo Youtubeuploader version: 1.25.4\n",
         encoding="utf-8",
     )
     fake.chmod(0o755)

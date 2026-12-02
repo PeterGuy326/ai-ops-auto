@@ -755,6 +755,7 @@ async def test_rollback_restores_existing_file_content_mode_and_index(
     existing.parent.mkdir(parents=True)
     existing.write_bytes(b"original\n")
     existing.chmod(0o640)
+    original_mode = existing.stat().st_mode
     _git(real_blog_repo, "add", "source/_posts/existing.md")
     _git(real_blog_repo, "commit", "--quiet", "-m", "existing")
     baseline_head = _git(real_blog_repo, "rev-parse", "HEAD").strip()
@@ -781,7 +782,7 @@ async def test_rollback_restores_existing_file_content_mode_and_index(
 
     assert rollback.success is True
     assert existing.read_bytes() == b"original\n"
-    assert existing.stat().st_mode & 0o777 == 0o640
+    assert existing.stat().st_mode == original_mode
     assert _git(real_blog_repo, "status", "--porcelain=v1", "--untracked-files=all") == ""
 
 
@@ -1543,6 +1544,21 @@ async def test_cancelled_push_is_outcome_uncertain(
 
 
 def _process_exists(pid: int) -> bool:
+    if os.name == "nt":
+        import pywintypes
+        import win32api
+        import win32con
+        import win32event
+        try:
+            handle = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+        except pywintypes.error as exc:
+            if exc.winerror == 87:
+                return False
+            raise
+        try:
+            return win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_TIMEOUT
+        finally:
+            handle.Close()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1820,7 +1836,7 @@ async def test_gh_verifier_executes_a_private_copy_bound_to_the_digest(
     assert remote_url == "git@github.com:owner/site.git"
     assert verifier is not None
     staged = Path(verifier.config.binary)
-    assert staged.name == "gh"
+    assert staged.name == ("gh.exe" if os.name == "nt" else "gh")
     assert staged != installed
     assert staged.read_bytes() == approved_bytes
     assert staged.stat().st_mode & 0o222 == 0

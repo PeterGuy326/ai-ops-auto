@@ -13,6 +13,7 @@ from ..content.media_render import title_card
 from ..content.workbench_media import vaulted_media
 from ..core.enums import AccountHealth, ArticleStatus, JobStatus, Platform, PublisherKind
 from ..core.models import Account, Article, CreatorConnection, PublicationPlan, PublishJob
+from ..news.media import CJKFontUnavailable
 from ..publishers.wechat_mp_api import WechatMpApiPublisher
 from .assets import AssetVaultError
 from .bindings import account_binding_digest
@@ -88,6 +89,8 @@ def schedule_publication(plane, db, principal, request):
             cover.seek(0)
             vaulted_media(db, article.id, cover, ".jpg", kind="image", source="external_tool",
                          meta={"name": "标题封面.jpg"})
+        except CJKFontUnavailable:
+            raise AgentContractError("cover_unavailable", "请配置 TECH_NEWS_FONT 中文字体或添加 JPEG 封面", status_code=409) from None
         except (ValueError, OSError, AssetVaultError):
             raise AgentContractError("cover_unavailable", "无法生成标题封面，请在稿件中添加 JPEG 封面", status_code=409) from None
         db.expire(article, ["assets"])

@@ -216,6 +216,7 @@ def test_preflight_rejects_oversized_and_symlink_sources(asset_roots):
         inspect_import_asset_size(symlink.name, import_root=import_root, max_bytes=10)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory descriptor backend")
 def test_import_and_preflight_fail_closed_without_secure_dir_fd_primitives(
     asset_roots,
     monkeypatch,
@@ -271,6 +272,7 @@ def test_import_enforces_private_owned_vault_directory_modes(asset_roots):
         assert directory_stat.st_mode & 0o777 == 0o700
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX uid ownership")
 def test_import_rejects_a_vault_root_not_owned_by_the_current_uid(
     asset_roots,
     monkeypatch,
@@ -289,6 +291,7 @@ def test_import_rejects_a_vault_root_not_owned_by_the_current_uid(
         )
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX fchmod fault injection")
 def test_import_fails_closed_when_private_vault_mode_cannot_be_enforced(
     asset_roots,
     monkeypatch,
@@ -317,7 +320,13 @@ def test_import_fails_closed_when_private_vault_mode_cannot_be_enforced(
 def test_import_rejects_a_symlinked_digest_directory(asset_roots):
     import_root, vault_root = asset_roots
     (import_root / "asset.bin").write_bytes(b"payload")
-    vault_root.mkdir(mode=0o700)
+    if os.name == "nt":
+        from contextlib import ExitStack
+        from ai_ops.agent_contract.windows_media import _lock_root
+        with ExitStack() as stack:
+            _lock_root(stack, vault_root, True)
+    else:
+        vault_root.mkdir(mode=0o700)
     outside = vault_root.parent / "outside-digest"
     outside.mkdir()
     try:
@@ -325,7 +334,7 @@ def test_import_rejects_a_symlinked_digest_directory(asset_roots):
     except (NotImplementedError, OSError):
         pytest.skip("symlinks are unavailable on this platform")
 
-    with pytest.raises(AssetVaultStorageError):
+    with pytest.raises((AssetVaultStorageError, AssetVaultConfigurationError)):
         import_asset_to_vault(
             "asset.bin",
             import_root=import_root,
@@ -337,6 +346,7 @@ def test_import_rejects_a_symlinked_digest_directory(asset_roots):
     assert not list(vault_root.glob(".asset-*.tmp"))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
 def test_verify_reenforces_private_digest_directory_modes(asset_roots):
     import_root, vault_root = asset_roots
     (import_root / "asset.bin").write_bytes(b"payload")
@@ -352,7 +362,7 @@ def test_verify_reenforces_private_digest_directory_modes(asset_roots):
     assert asset.vault_path.parent.stat().st_mode & 0o777 == 0o700
 
 
-def test_verify_detects_changed_bytes_and_size(asset_roots):
+def test_verify_detects_changed_bytes_and_size(asset_roots, replace_vault_bytes):
     import_root, vault_root = asset_roots
     source = import_root / "mutable.bin"
     source.write_bytes(b"original")
@@ -363,8 +373,7 @@ def test_verify_detects_changed_bytes_and_size(asset_roots):
         max_bytes=1024,
     )
 
-    asset.vault_path.chmod(0o600)
-    asset.vault_path.write_bytes(b"tampered")
+    replace_vault_bytes(asset.vault_path, b"tampered")
 
     with pytest.raises(AssetIntegrityError) as captured:
         verify_vaulted_asset(asset, vault_root=vault_root, max_bytes=1024)
@@ -420,6 +429,7 @@ def test_open_verified_asset_keeps_the_hashed_inode_across_path_replacement(asse
         opened.close()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX descriptor backend")
 def test_single_pass_copy_detects_path_replacement_during_source_read(
     asset_roots,
     tmp_path,
@@ -517,7 +527,18 @@ def test_atomic_commit_failure_leaves_no_temp_or_partial_file(
     def fail_link(_source, _destination, **_kwargs):
         raise OSError(errno.EIO, "simulated path-bearing storage failure")
 
-    monkeypatch.setattr(os, "link", fail_link)
+    if os.name == "nt":
+        import win32file
+        original = win32file.SetFileInformationByHandle
+
+        def fail_rename(handle, kind, value):
+            if kind == win32file.FileRenameInfo:
+                raise OSError(errno.EIO, "simulated storage failure")
+            return original(handle, kind, value)
+
+        monkeypatch.setattr(win32file, "SetFileInformationByHandle", fail_rename)
+    else:
+        monkeypatch.setattr(os, "link", fail_link)
 
     with pytest.raises(AssetVaultStorageError) as captured:
         import_asset_to_vault(
@@ -534,6 +555,7 @@ def test_atomic_commit_failure_leaves_no_temp_or_partial_file(
 
 
 @pytest.mark.parametrize("replacement_point", ["temp-before-link", "destination-after-link"])
+@pytest.mark.skipif(os.name != "posix", reason="POSIX link-based commit")
 def test_commit_rejects_path_replacement_and_cleans_all_entries(
     asset_roots,
     monkeypatch,
@@ -597,6 +619,7 @@ def test_commit_rejects_path_replacement_and_cleans_all_entries(
     assert not [path for path in vault_root.rglob("*") if path.is_file()]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX link-based commit")
 def test_commit_rehashes_new_destination_and_removes_mutated_inode(
     asset_roots,
     monkeypatch,

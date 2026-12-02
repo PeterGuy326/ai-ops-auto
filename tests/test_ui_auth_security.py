@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 from contextlib import closing
 from pathlib import Path
@@ -376,13 +375,13 @@ def test_agent_principals_disable_empty_key_api_and_ui_bypasses(
     assert login_response.status_code == 401
 
 
-def test_entrypoint_never_logs_database_password():
+def test_entrypoint_never_logs_database_password(entrypoint_bash):
     repo_root = Path(__file__).resolve().parent.parent
     database_url = "postgresql://entry-user:s3cr3t-pass@db.internal:5432/ai_ops"
     env = os.environ.copy()
     env.update({"DATABASE_URL": database_url, "SKIP_MIGRATIONS": "1"})
     result = subprocess.run(
-        [shutil.which("bash") or "bash", "./docker-entrypoint.sh", "true"],
+        [entrypoint_bash, "./docker-entrypoint.sh", "true"],
         cwd=repo_root,
         env=env,
         text=True,
