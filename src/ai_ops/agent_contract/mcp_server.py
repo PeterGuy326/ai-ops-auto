@@ -670,9 +670,9 @@ async def publish_wechat_article(request: creation.PublishWechatRequest) -> Stru
     return await _async_creator_tool("publish_wechat_article", request, key, creation.WechatPublication)
 
 
-@creator_tool(annotations=_READ_ONLY)
+@creator_tool(annotations=_EXTERNAL_WRITE)
 async def get_publication_status(request: creation.PublicationLookup) -> StructuredResult:
-    """Look up the original job and any available WeChat public URL. Never resubmits the article."""
+    """Return the saved receipt. For pending publications, query WeChat and save the confirmed outcome and public URL."""
     return await _async_creator_tool("get_publication_status", request, None, creation.WechatPublication)
 
 

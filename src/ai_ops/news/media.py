@@ -127,15 +127,19 @@ def font(size, bold=False):
             return ImageFont.truetype(explicit, size)
         except OSError:
             raise CJKFontUnavailable("TECH_NEWS_FONT 指定的字体无法读取") from None
-    face = "NotoSansCJK-Bold.ttc" if bold else "NotoSansCJK-Regular.ttc"
+    noto = Path("/usr/share/fonts/opentype/noto")
+    weights = ("Bold", "Regular") if bold else ("Regular", "Bold")
     for candidate in (
-        Path("/usr/share/fonts/opentype/noto") / face,
+        *(noto / f"NotoSansCJK-{weight}.ttc" for weight in weights),
         Path("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
         Path("/System/Library/Fonts/PingFang.ttc"),
         Path("C:/Windows/Fonts/msyh.ttc"),
     ):
         if candidate.is_file():
-            return ImageFont.truetype(str(candidate), size)
+            try:
+                return ImageFont.truetype(str(candidate), size)
+            except OSError:
+                continue
     raise CJKFontUnavailable("请通过 TECH_NEWS_FONT 指定中文字体文件")
 
 

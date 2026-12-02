@@ -1570,7 +1570,8 @@ class GitHubPagesPublisher(PublisherBase):
             else images_relative.parts
         )
         encoded_web_path = "/".join(quote(part, safe="") for part in web_parts)
-        web_prefix = f"/{encoded_web_path}" if encoded_web_path else ""
+        site_root = urlsplit(settings.github_pages_base_url).path.rstrip("/")
+        web_prefix = f"{site_root}/{encoded_web_path}" if encoded_web_path else site_root
         encoded_slug = quote(slug, safe="")
         asset_root: Path | None = None
         total_bytes = 0
@@ -1729,7 +1730,7 @@ class GitHubPagesPublisher(PublisherBase):
                 categories=_yaml_list(categories),
                 extra_fields=self._extra_frontmatter(content),
             )
-            + body
+            + body.replace("\r\n", "\n")
         )
 
     @staticmethod

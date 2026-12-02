@@ -19,7 +19,7 @@ Codex / Claude
       +------> ai-ops worker ------> Publisher / metrics collector
 ```
 
-个人写稿可在「项目设置 → 连接我的 Agent」创建项目专属连接并复制配置。创作配置默认提供六项写作工具。用户另行授权后，Agent 还可按需使用工作台模型写稿和改稿。运营配置提供下列七项工具。[创作型 MCP 操作](#通过自己的-agent-写稿和改稿)
+个人写稿可在「项目设置 → 连接我的 Agent」创建项目专属连接并复制配置。默认勾选的读稿、建稿和修改建议权限提供七项写作工具，包括文件导入。用户可另行授权工作台模型写稿、改稿和公众号发表。运营配置提供下列七项工具。[创作型 MCP 操作](#通过自己的-agent-写稿和改稿)
 
 ## 运营工具范围
 
@@ -184,7 +184,7 @@ ai-ops agent get-job-status 1
 | --- | --- |
 | `list_projects`、`get_writing_context` | 列出该连接可用的项目。按项目返回受众、写作规则和可选文风版本，允许用户消除同名项目或多版本的歧义。 |
 | `import_article_file` | Agent 读取作者交给它的附件或指定文件，传入项目、原文件名、完整正文和可选标题。工作台返回稿件 ID、版本摘要和编辑链接。同一连接重复导入相同输入会返回原稿件。 |
-| `list_publication_accounts`、`publish_wechat_article`、`get_publication_status` | 需单独授予「允许直接公开发表到本项目的公众号」。依次选择可发表的账号、用稿件 ID 和版本摘要发表、按任务 ID 查询回执。返回公开链接时可打开文章。 |
+| `list_publication_accounts`、`publish_wechat_article`、`get_publication_status` | 需单独授予「允许直接公开发表到本项目的公众号」。依次选择可发表的账号、用稿件 ID 和版本摘要发表、按任务 ID 查询回执。对于微信已受理且仍在处理的发表任务，查询会访问微信并保存最新确认结果。返回公开链接时可打开文章。 |
 | `list_drafts`、`get_draft` | 按项目、标题或日期查草稿，列表分页。选中后才读取所需稿件的全文、基准版本和编辑链接。 |
 | `stage_content` | 传 `topic_id`、标题、完整正文、`content_type`（`long_article` 或 `image_text`）及幂等键。返回稿件 ID、摘要哈希和可打开的 `edit_url`。 |
 | `propose_revision` | 传项目、稿件 ID、`base_version`、`changes`（段落编号与替换正文）、可选文风及幂等键。返回差异和编辑链接。若网页保存了新版，返回 `revision_conflict`，应重读后用新的幂等键提议。 |

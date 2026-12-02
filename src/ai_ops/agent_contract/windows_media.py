@@ -75,22 +75,30 @@ def _private(handle, owner, directory):
 
 
 def _folder(stack, path, *, owner=None, create=False):
-    if create:
+    def open_directory():
+        access = rights.FILE_READ_ATTRIBUTES | (flags.READ_CONTROL if owner is not None else 0)
+        return win32file.CreateFile(
+            str(path),
+            access,
+            flags.FILE_SHARE_READ,
+            None,
+            flags.OPEN_EXISTING,
+            win32file.FILE_FLAG_BACKUP_SEMANTICS | win32file.FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+
+    try:
+        handle = open_directory()
+    except pywintypes.error as exc:
+        if not create or exc.winerror not in (2, 3):  # ERROR_FILE/PATH_NOT_FOUND
+            raise
         try:
-            win32file.CreateDirectory(str(path), _attributes(owner, True))
-        except pywintypes.error as exc:
-            if exc.winerror != 183:  # ERROR_ALREADY_EXISTS
+            attributes = _attributes(owner, True) if owner is not None else None
+            win32file.CreateDirectory(str(path), attributes)
+        except pywintypes.error as mkdir_error:
+            if mkdir_error.winerror != 183:  # ERROR_ALREADY_EXISTS
                 raise
-    access = rights.FILE_READ_ATTRIBUTES | (flags.READ_CONTROL if owner is not None else 0)
-    handle = win32file.CreateFile(
-        str(path),
-        access,
-        flags.FILE_SHARE_READ,
-        None,
-        flags.OPEN_EXISTING,
-        win32file.FILE_FLAG_BACKUP_SEMANTICS | win32file.FILE_FLAG_OPEN_REPARSE_POINT,
-        None,
-    )
+        handle = open_directory()
     stack.callback(handle.Close)
     attrs = win32file.GetFileInformationByHandle(handle)[0]
     if not attrs & flags.FILE_ATTRIBUTE_DIRECTORY or attrs & flags.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -117,7 +125,7 @@ def _lock_root(stack, value, create):
         raise AssetVaultConfigurationError("Windows 素材库需要本地 NTFS 固定卷")
     owner = _sid()
     for path in reversed(root.parents):
-        _folder(stack, path)
+        _folder(stack, path, create=create and path != Path(root.anchor))
     _folder(stack, root, owner=owner, create=create)
     return root, owner
 
@@ -214,8 +222,10 @@ def open_verified(asset, root, max_bytes):
     try:
         _check(opened.handle, opened.sha256, opened.size_bytes, max_bytes)
         return opened
-    except BaseException:
+    except BaseException as exc:
         opened.close()
+        if isinstance(exc, (OSError, ValueError)):
+            raise AssetIntegrityError("无法读取已校验的 Windows 素材") from None
         raise
 
 

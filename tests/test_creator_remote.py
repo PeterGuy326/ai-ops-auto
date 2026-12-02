@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 import json
 import socket
-import sys
 
 import httpx
 import httpx2
@@ -22,6 +21,7 @@ from ai_ops.api.remote_creator import MCP_PATH, creator_remote_lifespan
 from ai_ops.config import Settings, settings
 from ai_ops.core.models import AgentOperation, Article, CreatorConnection
 from tests.test_creator_connections import ADMIN, open_connection, project_workspace as project_workspace
+from tests.test_creator_file_publication import workspace as workspace
 from tests.test_ui_auth_security import ui_app as ui_app
 
 
@@ -49,13 +49,12 @@ async def loopback_server(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_creator_stdio_reads_project_over_loopback(project_workspace, monkeypatch):
+async def test_creator_stdio_reads_project_over_loopback(project_workspace, monkeypatch, tmp_path):
     web, _ = project_workspace
     async with loopback_server(monkeypatch) as origin:
         grant, _ = open_connection(web, ["read"])
         server = StdioServerParameters(
-            command=sys.executable,
-            args=["-c", "from ai_ops.agent_contract.mcp_server import main; main()"],
+            command=grant["command"], cwd=tmp_path,
             env={"AI_OPS_MCP_PROFILE": "creator", "AI_OPS_URL": origin,
                  "AI_OPS_TOKEN": grant["token"], "PYTHONUTF8": "1"},
         )
@@ -64,6 +63,52 @@ async def test_creator_stdio_reads_project_over_loopback(project_workspace, monk
             result = await agent.call_tool("list_projects", {})
             assert not result.is_error
             assert result.structured_content["projects"] == [{"id": 1, "name": "家常菜"}]
+
+
+@pytest.mark.asyncio
+async def test_wechat_receipt_refresh_over_stdio_and_http(workspace, monkeypatch, tmp_path):
+    web, _factory, calls, responses = workspace
+    async with loopback_server(monkeypatch) as origin:
+        grant, bearer = open_connection(web, ["read", "create", "publish_wechat", "remote"])
+        server = StdioServerParameters(
+            command=grant["command"], cwd=tmp_path,
+            env={"AI_OPS_MCP_PROFILE": "creator", "AI_OPS_URL": origin, "AI_OPS_TOKEN": grant["token"],
+                 "AI_OPS_MCP_WECHAT_PUBLISH": "1"},
+        )
+        async with (
+            Client(stdio_client(server), read_timeout_seconds=15) as local,
+            httpx2.AsyncClient(headers=bearer, trust_env=False) as http,
+            Client(streamable_http_client(grant["remote_url"], http_client=http)) as remote,
+        ):
+            for agent in (local, remote):
+                tools = {tool.name: tool for tool in (await agent.list_tools()).tools}
+                hints = tools["get_publication_status"].annotations
+                assert hints.read_only_hint is False and hints.open_world_hint is True
+            accounts = await remote.call_tool("list_publication_accounts", {"request": {"topic_id": 1}})
+            assert accounts.structured_content["accounts"][0]["available"]
+            article = await local.call_tool("import_article_file", {"request": {
+                "topic_id": 1, "filename": "采访.md", "text": "# 作者来稿\n\n首段。\n\n末段。",
+            }})
+            assert not article.is_error, article.structured_content
+            draft = article.structured_content
+            publish = {"request": {"topic_id": 1, "account_id": 1, "article_id": draft["content_id"],
+                                   "expected_content_digest": draft["content_digest"]}}
+            receipt = await remote.call_tool("publish_wechat_article", publish)
+            assert receipt.structured_content["visibility"] == "submitted"
+            replay = await local.call_tool("publish_wechat_article", publish)
+            assert replay.structured_content == receipt.structured_content
+            url = "https://mp.weixin.qq.com/s/fixture"
+            responses["get"] = {
+                "publish_status": 0, "article_id": "fixture", "article_detail": {"item": [{"article_url": url}]},
+            }
+            lookup = {"request": {"topic_id": 1, "job_id": receipt.structured_content["job_id"]}}
+            updated = await local.call_tool("get_publication_status", lookup)
+            assert updated.structured_content["public_url"] == url
+            cached = await remote.call_tool("get_publication_status", lookup)
+            assert cached.structured_content == updated.structured_content
+            paths = [path for path, _ in calls]
+            assert paths.count("/cgi-bin/freepublish/submit") == 1
+            assert paths.count("/cgi-bin/freepublish/get") == 2
 
 
 class OfflineWriter:

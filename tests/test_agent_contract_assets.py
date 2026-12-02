@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 import errno
 import hashlib
@@ -63,6 +64,22 @@ def test_import_streams_to_content_addressed_immutable_path(asset_roots):
         )
         == asset
     )
+
+
+def test_first_import_creates_nested_vault_and_can_be_retried(asset_roots):
+    import_root, storage = asset_roots
+    vault_root = storage / "persistent" / "agent-vault"
+    payload = b"first-deployment"
+    source = import_root / "cover.png"
+    source.write_bytes(payload)
+    options = dict(import_root=import_root, vault_root=vault_root, max_bytes=len(payload))
+
+    asset = import_asset_to_vault(source.name, **options)
+    assert import_asset_to_vault(source.name, **options) == asset
+    assert asset.sha256 == hashlib.sha256(payload).hexdigest()
+    opened = open_verified_vaulted_asset(asset, vault_root=vault_root, max_bytes=len(payload))
+    with closing(opened):
+        assert opened.handle.read() == payload
 
 
 @pytest.mark.parametrize("source_kind", ["traversal", "absolute"])
@@ -402,6 +419,32 @@ def test_verify_rejects_noncanonical_path_even_with_a_valid_identity(asset_roots
         )
 
     assert outside.name not in str(captured.value)
+
+
+def test_open_verified_asset_handles_disk_read_failure_and_can_retry(asset_roots, monkeypatch):
+    import_root, vault_root = asset_roots
+    source = import_root / "cover.png"
+    source.write_bytes(b"approval attachment")
+    asset = import_asset_to_vault(source.name, import_root=import_root, vault_root=vault_root)
+    fdopen = os.fdopen
+    readers = []
+
+    def fail_read(size):
+        raise OSError(errno.EIO, "disk read failed")
+
+    def faulty_fdopen(*args, **kwargs):
+        reader = fdopen(*args, **kwargs)
+        reader.read = fail_read
+        readers.append(reader)
+        return reader
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", faulty_fdopen)
+        with pytest.raises(AssetIntegrityError):
+            open_verified_vaulted_asset(asset, vault_root=vault_root)
+    assert readers and all(reader.closed for reader in readers)
+    with closing(open_verified_vaulted_asset(asset, vault_root=vault_root)) as opened:
+        assert opened.handle.read() == b"approval attachment"
 
 
 def test_open_verified_asset_keeps_the_hashed_inode_across_path_replacement(asset_roots):

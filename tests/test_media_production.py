@@ -12,8 +12,27 @@ from sqlalchemy import func, select
 
 from ai_ops.config import settings
 from ai_ops.core.models import Article, Asset, PublishJob, Topic
+from ai_ops.news import media
 from ai_ops.news.presenter import ffmpeg_binary
 from tests.test_ui_auth_security import ui_app as ui_app
+
+
+@pytest.mark.parametrize("bold_installed", [False, True], ids=["missing-bold", "unreadable-bold"])
+def test_title_font_falls_back_to_regular(monkeypatch, bold_installed):
+    monkeypatch.delenv("TECH_NEWS_FONT", raising=False)
+    available = {"NotoSansCJK-Regular.ttc"}
+    if bold_installed:
+        available.add("NotoSansCJK-Bold.ttc")
+    monkeypatch.setattr(Path, "is_file", lambda path: path.name in available)
+    regular = media.ImageFont.load_default()
+
+    def load_font(filename, size):
+        if Path(filename).name == "NotoSansCJK-Regular.ttc" and size == 46:
+            return regular
+        raise OSError("font unavailable")
+
+    monkeypatch.setattr(media.ImageFont, "truetype", load_font)
+    assert media.font(46, bold=True) is regular
 
 
 def image_bytes():
