@@ -19,7 +19,7 @@ Codex / Claude
       +------> ai-ops worker ------> Publisher / metrics collector
 ```
 
-个人写稿可在「项目设置 → 连接我的 Agent」创建项目专属连接并复制配置。默认勾选的读稿、建稿和修改建议权限提供七项写作工具，包括文件导入。用户可另行授权工作台模型写稿、改稿和公众号发表。运营配置提供下列七项工具。[创作型 MCP 操作](#通过自己的-agent-写稿和改稿)
+个人写稿可在「项目设置 → 连接我的 Agent」创建项目专属连接并复制配置。读稿、建稿和修改建议权限覆盖项目文风、存稿与文件导入。本机 stdio 连接还可直接读取作者指定的 Markdown 和配图。用户可另行授权工作台模型写稿、改稿和公众号发表。运营配置提供下列七项工具。[创作型 MCP 操作](#通过自己的-agent-写稿和改稿)
 
 ## 运营工具范围
 
@@ -183,7 +183,8 @@ ai-ops agent get-job-status 1
 | 工具 | 输入与输出 |
 | --- | --- |
 | `list_projects`、`get_writing_context` | 列出该连接可用的项目。按项目返回受众、写作规则和可选文风版本，允许用户消除同名项目或多版本的歧义。 |
-| `import_article_file` | Agent 读取作者交给它的附件或指定文件，传入项目、原文件名、完整正文和可选标题。工作台返回稿件 ID、版本摘要和编辑链接。同一连接重复导入相同输入会返回原稿件。 |
+| `import_local_markdown` | 本机 stdio 工具。传入项目和作者指定的 Markdown 绝对路径；工具从稿件目录读取引用的 PNG/JPEG，将原图存入项目，再按原位置保存正文。返回稿件 ID、版本摘要和编辑链接。 |
+| `import_article_file` | 导入对话附件或客户端可读的文件。传入项目、原文件名、完整正文和可选标题。含本地配图时附上相对路径与同一项目连接上传所得的附件 ID。同一连接重试同一输入会返回原稿件。 |
 | `list_publication_accounts`、`publish_wechat_article`、`get_publication_status` | 需单独授予「允许直接公开发表到本项目的公众号」。依次选择可发表的账号、用稿件 ID 和版本摘要发表、按任务 ID 查询回执。对于微信已受理且仍在处理的发表任务，查询会访问微信并保存最新确认结果。返回公开链接时可打开文章。 |
 | `list_drafts`、`get_draft` | 按项目、标题或日期查草稿，列表分页。选中后才读取所需稿件的全文、基准版本和编辑链接。 |
 | `stage_content` | 传 `topic_id`、标题、完整正文、`content_type`（`long_article` 或 `image_text`）及幂等键。返回稿件 ID、摘要哈希和可打开的 `edit_url`。 |
@@ -199,7 +200,7 @@ ai-ops agent get-job-status 1
 
 ### 云端 Agent 接入
 
-1. 工作台管理员在服务环境设置 `CREATOR_MCP_PUBLIC_ORIGIN=https://write.example.com`，替换为自己实际控制的 HTTPS 来源并重启 API。已有客户端能访问的 HTTPS 入口须把 `/mcp/creator` 转发到工作台，保留 Host，向应用正确传达 HTTPS scheme。专门服务云端 Agent 的代理只需转发这一路径。连接设置仅注册端点，公网域名、证书及网络路由由部署方配置。本机联调可使用 `http://127.0.0.1:8000`。
+1. 工作台管理员在服务环境设置 `CREATOR_MCP_PUBLIC_ORIGIN=https://write.example.com`，替换为自己实际控制的 HTTPS 来源并重启 API。已有客户端能访问的 HTTPS 入口须把 `/mcp/creator` 转发到工作台，保留 Host，向应用正确传达 HTTPS scheme。如需导入本地配图，另配置下文的图片上传路由。连接设置仅注册端点，公网域名、证书及网络路由由部署方配置。本机联调可使用 `http://127.0.0.1:8000`。
 2. 在所选项目的「连接我的 Agent」勾选「允许云端 Agent 远程连接」及所需创作权限。每个连接绑定一个项目，凭证只在创建时显示一次，既有本地连接需新建授权才能使用远程入口。
 3. 在支持自定义 Bearer 的客户端选择 Streamable HTTP，粘贴页面给出的完整 URL 与令牌，认证头使用 `Authorization: Bearer <项目专用令牌>`。页面亦提供将令牌放在 `AI_OPS_TOKEN` 环境变量中的 Codex TOML 配置。仅提供 OAuth 登录的客户端需要 OAuth 授权流程，当前连接方式适用于允许手动添加 Bearer 的客户端。[MCP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) [MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 4. 在远程工作台同源页面点击「测试连接」，或让 Agent 调用 `list_projects` 核对项目。服务在每个远程请求验证凭证及来源。撤销后，已打开的客户端下一次请求也会收到拒绝。管理员清空 `CREATOR_MCP_PUBLIC_ORIGIN` 并重启可关闭整个远程入口。
@@ -208,8 +209,14 @@ ai-ops agent get-job-status 1
 
 1. 把文章拖进对话，或告诉 Codex 要读取的本地文件。Markdown、纯文本可直接传全文。Word 等文档由 Agent 提取正文后传入，保留段落与文章末尾。工作台按指定标题、Markdown 属性中的标题、首行一级标题、文件名的顺序取题。
 2. 说「把这个文件按原文存进公众号项目的内容库」。Agent 返回编辑链接。在网页修改后，Agent 可用 `get_draft` 取得最新内容摘要。
-3. 希望立即发表时，可以一次说「把这个文件按原文入库，并公开发表到『周末厨房』公众号，不群发」。工作台按一个明确账号调用微信官方发表接口。有一张 JPEG 封面时沿用该图，纯文字稿自动配标题封面。正文中的本机图片需要先换成可公开访问的图片链接。
+3. 希望立即发表时，可以一次说「用工作台 MCP，把这个 Markdown 连同配图存入本项目，并发表到『周末厨房』公众号，不群发」。打开返回链接，在「稿件详情」核对图文。带图导入默认使用第一张引用图片作封面，纯文字稿可自动配标题封面。工作台保留原图，发表时把正文配图上传微信，将微信返回的地址写入本次投递的 HTML，并单独上传封面。换图后须重新核对版本。
 4. 新建连接时勾选直接发表，展开「配置公众号发表接口」为所选账号保存 AppID 和 AppSecret，并使用该连接的客户端配置。对应账号需要开通微信发表接口，工作台部署需启用 `WECHAT_MP_API_PUBLISHER_ENABLED=true`。只有扫码会话的账号可先入库。微信已受理时可说「查一下刚才的发表结果」。回执不明时查原记录，同一发表指令复用同一任务。
+
+### 远程客户端提交 Markdown 配图
+
+客户端从作者提供的文件或附件中读取图片。向同一工作台发送 `POST /v1/creation/projects/{topic_id}/images`，使用创作连接的 Bearer 令牌、`Content-Type: application/octet-stream`，请求体为一张 PNG 或 JPEG 的原始字节。返回的 `attachment_id` 可复用，同一连接重复上传相同字节得到同一个 ID。通过反向代理提供远程带图导入时，除 `/mcp/creator` 外，代理还需转发此上传路由。
+
+随后调用 `import_article_file`，例如正文含 `![对比图](images/compare.png)` 时，在同一请求中提供 `images: [{"path":"images/compare.png","attachment_id":42}]`，其中 42 替换为上传结果。工作台会检查每处本地配图引用。缺图时按提示补齐，再重试导入。图片在项目内可预览；只入库不产生微信发表任务。
 
 ### 项目试点数据
 

@@ -1,7 +1,9 @@
 """Authoring operations on project-bound manuscripts and writing voices."""
 
 import asyncio
+import hashlib
 from datetime import UTC, datetime, time
+from pathlib import PureWindowsPath
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
@@ -29,9 +31,10 @@ from . import creator_publication as publication
 from .creation_schemas import PublicationLookup
 from .schemas import MAX_STAGE_BODY_BYTES
 from .service import AgentContractError, AgentControlPlane
-from .snapshot import build_stored_content_metadata_snapshot, stored_content_digest
+from .snapshot import build_stored_content_metadata_snapshot, image_asset_reference, stored_content_digest
 from ..content import manuscript
 from ..content.article_file import manuscript_text
+from ..content.markdown_images import MAX_ARTICLE_IMAGES_BYTES, local_image_paths, rewrite_local_images
 from ..config import settings
 from ..content.manuscript import drafts_in
 from ..content.project_writing import project_model_options
@@ -186,6 +189,24 @@ class CreatorControlPlane(AgentControlPlane):
                 content_digest=digest,
             )
 
+    def upload_article_image(self, principal, topic_id, data):
+        from .creation_schemas import UploadedArticleImage
+        from .creator_image_uploads import store_uploaded_image
+
+        project_for(principal, topic_id, "content:stage")
+        digest = hashlib.sha256(data).hexdigest()
+
+        def save(db):
+            _connected_grant(db, principal, lock=True)
+            image = store_uploaded_image(db, principal, data)
+            return UploadedArticleImage(attachment_id=image.id)
+
+        return self._run_idempotent(
+            principal=principal, operation="upload_article_image", idempotency_key=digest,
+            request={"topic_id": topic_id, "sha256": digest}, action=save, response_type=UploadedArticleImage,
+            authorize_replay=lambda db, _: _connected_grant(db, principal),
+        )
+
     def import_article_file(self, principal, request, idempotency_key):
         project_for(principal, request.topic_id, "content:stage")
         try:
@@ -195,10 +216,38 @@ class CreatorControlPlane(AgentControlPlane):
 
         def save(db):
             _connected_grant(db, principal, lock=True)
+            markdown = PureWindowsPath(request.filename).suffix.lower() in {".md", ".markdown"}
+            try:
+                references = local_image_paths(body) if markdown else []
+            except ValueError as exc:
+                raise AgentContractError("invalid_image_reference", str(exc), status_code=422) from None
+            attachments = {item.path: item.attachment_id for item in request.images}
+            missing = [path for path in references if path not in attachments]
+            if missing:
+                raise AgentContractError("missing_image", f"正文配图缺失：{missing[0]}", status_code=422)
+            if len(attachments) != len(request.images) or set(references) != attachments.keys():
+                raise AgentContractError("unexpected_image", "请只提交正文引用的配图，每个路径提交一次", status_code=422)
             article = Article(topic_id=request.topic_id, title=title, body=body,
                               content_type=ContentType.LONG_ARTICLE, status=ArticleStatus.DRAFT)
             db.add(article)
             db.flush()
+            if references:
+                from .creator_image_uploads import attach_uploaded_image
+
+                urls = {}
+                total_bytes = 0
+                for index, path in enumerate(references):
+                    asset = attach_uploaded_image(db, principal, article.id, attachments[path], meta={
+                        "role": "inline" if index else "cover",
+                        "original_name": PureWindowsPath(path).name, "source_path": path,
+                    })
+                    total_bytes += asset.size_bytes
+                    if total_bytes > MAX_ARTICLE_IMAGES_BYTES:
+                        raise AgentContractError("images_too_large", "稿件配图合计超过 16 MiB", status_code=422)
+                    urls[path] = image_asset_reference(article.id, asset.id)
+                article.body = rewrite_local_images(body, urls)
+                if len(article.body.encode("utf-8")) > MAX_STAGE_BODY_BYTES:
+                    raise AgentContractError("article_too_large", "带图正文超过 1 MiB", status_code=422)
             db.add(ArticleEditorial(article_id=article.id, record={"source_filename": request.filename}))
             return CreatedDraft(content_id=article.id, state=article.status, created_at=article.created_at,
                                 content_digest=stored_content_digest(self._article_snapshot(article)),

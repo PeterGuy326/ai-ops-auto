@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
+from ..content.markdown_images import MAX_ARTICLE_IMAGES
 from .schemas import (
     MAX_STAGE_BODY_BYTES,
     DigestValue,
@@ -34,6 +35,10 @@ class Projects(_VersionedContractModel):
 
 class ProjectRequest(_VersionedContractModel):
     topic_id: PositiveIdentifier
+
+
+class UploadedArticleImage(_VersionedContractModel):
+    attachment_id: PositiveIdentifier
 
 
 class ContextRequest(ProjectRequest):
@@ -158,11 +163,20 @@ class CreatedDraft(StageContentResponse):
     edit_url: str
 
 
+class ArticleFileImage(_ContractModel):
+    path: str = Field(min_length=1, max_length=1024,
+                      description="Local image destination as it appears in the manuscript, decoded.")
+    attachment_id: PositiveIdentifier
+
+
 class ArticleFileRequest(ProjectRequest):
     filename: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     text: str = Field(min_length=1, max_length=MAX_STAGE_BODY_BYTES,
                       description="Complete text of the article supplied by the author, with paragraphs and Markdown intact.")
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)] | None = None
+    # Empty imports retain the payload digest of pre-image clients and stored operations.
+    images: list[ArticleFileImage] = Field(default_factory=list, max_length=MAX_ARTICLE_IMAGES,
+                                           exclude_if=lambda images: not images)
 
     @field_validator("filename")
     @classmethod

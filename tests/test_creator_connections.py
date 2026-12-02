@@ -125,6 +125,7 @@ async def test_mcp_to_web_edit_preserves_versions_scope_and_full_manuscript(
             "get_draft",
             "stage_content",
             "import_article_file",
+            "import_local_markdown",
             "propose_revision",
         }
         assert (await call("list_projects", {}))["projects"] == [{"id": 1, "name": "家常菜"}]

@@ -72,7 +72,7 @@ def schedule_publication(plane, db, principal, request):
     if len(article.title.strip()) > 64:
         raise AgentContractError("title_too_long", "公众号标题上限为 64 字", status_code=422)
     publisher = WechatMpApiPublisher()
-    image_issue = publisher.inline_image_issue(article.body)
+    image_issue = publisher.inline_image_issue(publish_content_from_snapshot(snapshot))
     if image_issue:
         raise AgentContractError("local_image_reference", image_issue, status_code=422)
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -95,9 +95,9 @@ def schedule_publication(plane, db, principal, request):
             raise AgentContractError("cover_unavailable", "无法生成标题封面，请在稿件中添加 JPEG 封面", status_code=409) from None
         db.expire(article, ["assets"])
         snapshot = plane._article_snapshot(article)
-    if (len(snapshot.assets) != 1 or snapshot.assets[0].asset_type != "image"
-            or Path(snapshot.assets[0].storage_path).suffix.lower() not in {".jpg", ".jpeg"}):
-        raise AgentContractError("cover_invalid", "此通道支持一张 JPEG 封面，正文图片请使用公开链接", status_code=422)
+    if any(asset.asset_type != "image" or Path(asset.storage_path).suffix.lower()
+           not in {".jpg", ".jpeg", ".png"} for asset in snapshot.assets):
+        raise AgentContractError("cover_invalid", "公众号封面和正文配图支持 JPEG、PNG 图片", status_code=422)
     content = publish_content_from_snapshot(snapshot)
     content.approved_publisher_kind = PublisherKind.WECHAT_MP_API.value
     material = publisher.agent_contract_digest_material(content)
@@ -173,6 +173,7 @@ async def refresh_status(plane, principal, lookup):
     receipt = await publisher.get_publish_status(credential, publish_id)
     with plane._session() as db:
         from .creation import _connected_grant
+        from ..scheduler.worker import _sync_article_status
         _connected_grant(db, principal, lock=True)
         job = publication_job(db, lookup)
         raw = job.raw_response or {}
@@ -183,6 +184,10 @@ async def refresh_status(plane, principal, lookup):
                 job.platform_post_id = article_id or publish_id
                 job.raw_response = {**raw, "outcome": "published", "article_id": article_id}
             elif publisher.rejected(receipt):
+                job.status = JobStatus.FAILED
+                job.error = "微信审核未通过，请查看公众号发表记录"
                 job.raw_response = {**raw, "stage": "rejected", "outcome": "rejected",
                                     "publish_status": receipt["publish_status"]}
+            if url or publisher.rejected(receipt):
+                _sync_article_status(db, job.article_id)
         return publication_view(job)

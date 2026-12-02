@@ -45,6 +45,8 @@ dependencies = [
     "playwright>=1.45",
     # Markdown → HTML；知乎 v1 exact renderer 的审批摘要绑定该精确版本。
     "markdown==3.10.3",
+    # Parse authored Markdown image destinations while preserving the source text.
+    "markdown-it-py>=3,<5",
     # 图片反指纹处理（asset_processor：EXIF/微裁剪/微旋转/调色）
     "Pillow>=10",
     "PyYAML>=6",

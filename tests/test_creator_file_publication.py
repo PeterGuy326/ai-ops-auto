@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
 import json
+import re
 
 import httpx
 from mcp import Client
+from PIL import Image
 import pytest
 from sqlalchemy import func, select
 
@@ -67,7 +69,8 @@ def workspace(ui_app, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_attachment_to_library_and_publication_receipt(workspace, monkeypatch):
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_attachment_to_library_and_publication_receipt(workspace, monkeypatch, accepted):
     web, factory, calls, responses = workspace
     grant, _ = open_connection(web, ["read", "create", "publish_wechat"])
     monkeypatch.setenv("AI_OPS_TOKEN", grant["token"])
@@ -100,6 +103,8 @@ async def test_attachment_to_library_and_publication_receipt(workspace, monkeypa
         result = await call("publish_wechat_article", publish)
         assert result["visibility"] == "submitted", result
         assert result["public_url"] is None
+        with factory() as db:
+            assert db.get(Article, article_id).status == "publishing"
         assert await call("publish_wechat_article", publish) == result
         paths = [path for path, _ in calls]
         assert paths == ["/cgi-bin/stable_token", "/cgi-bin/material/add_material", "/cgi-bin/draft/add",
@@ -108,9 +113,13 @@ async def test_attachment_to_library_and_publication_receipt(workspace, monkeypa
         assert article["title"] == "文章原题" and "这是末段。" in article["content"]
         assert "tags:" not in article["content"]
         url = "https://mp.weixin.qq.com/s/test"
-        responses["get"] = {"publish_status": 0, "article_id": "public-id", "article_detail": {"item": [{"article_url": url}]}}
+        responses["get"] = ({"publish_status": 0, "article_id": "public-id", "article_detail": {"item": [{"article_url": url}]}}
+                            if accepted else {"publish_status": 2})
         saved = await call("get_publication_status", {"topic_id": 1, "job_id": result["job_id"]})
-        assert saved["visibility"] == "public" and saved["public_url"] == url
+        assert saved["visibility"] == ("public" if accepted else "rejected")
+        assert saved["public_url"] == (url if accepted else None)
+        with factory() as db:
+            assert db.get(Article, article_id).status == ("published" if accepted else "failed")
         assert [p for p, _ in calls].count("/cgi-bin/freepublish/submit") == 1
         assert (await agent.call_tool("get_publication_status", {"request": {"topic_id": 2, "job_id": result["job_id"]}})).is_error
 
@@ -128,6 +137,70 @@ def test_plain_document_and_draft_only_grant(workspace):
                        json={"topic_id": 1, "account_id": 1, "article_id": article["content_id"],
                              "expected_content_digest": article["content_digest"]})
     assert attempt.status_code == 403 and not calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "suffix"), [(2, "png"), (5, "jpg")])
+async def test_markdown_images_survive_source_removal_and_publish_once(workspace, monkeypatch, tmp_path, count, suffix):
+    web, factory, calls, responses = workspace
+    grant, _ = open_connection(web, ["read", "create", "publish_wechat"])
+    monkeypatch.setenv("AI_OPS_TOKEN", grant["token"])
+    monkeypatch.setenv("AI_OPS_MCP_WECHAT_PUBLISH", "1")
+    folder = tmp_path / "稿件"
+    folder.mkdir()
+    lines = ["# 图文验收稿", "第一段。"]
+    originals = []
+    for i in range(count):
+        subdir = folder / str(i)
+        subdir.mkdir()
+        image = subdir / f"配图.{suffix}"
+        Image.new("RGB", (100 + i, 60), (i * 40, 100, 80)).save(image)
+        originals.append(image.read_bytes())
+        lines.extend([f"![图 {i}]({i}/配图.{suffix})", f"图注 {i}"])
+    lines.append("完整末段。")
+    file = folder / "长稿.md"
+    file.write_text("\n\n".join(lines), encoding="utf-8")
+    responses["uploadimg"] = {"url": "https://mmbiz.qpic.cn/mock/uploaded"}
+    async with Client(mcp_server.creator_server) as agent:
+        async def call(tool, args):
+            reply = await agent.call_tool(tool, args)
+            assert not reply.is_error, reply.structured_content
+            return reply.structured_content
+
+        local = {"topic_id": 1, "path": str(file)}
+        draft = await call("import_local_markdown", local)
+        assert draft == await call("import_local_markdown", local)
+        article_id = draft["content_id"]
+        folder.rename(tmp_path / "moved")
+        article = web.get(f"/articles/{article_id}", headers=ADMIN).json()
+        refs = re.findall(r"!\[图 \d+\]\((/admin/api/articles/\d+/assets/\d+)\)", article["body"])
+        assert len(refs) == count
+        assert [web.get(ref, headers=ADMIN).content for ref in refs] == originals
+        assert article["body"].rstrip().endswith("完整末段。")
+        assert not calls
+        publish = {"request": {"topic_id": 1, "article_id": article_id, "account_id": 1,
+                               "expected_content_digest": draft["content_digest"]}}
+        result = await call("publish_wechat_article", publish)
+        assert result["visibility"] == "submitted", result
+        assert result == await call("publish_wechat_article", publish)
+        paths = [path for path, _ in calls]
+        assert paths.count("/cgi-bin/media/uploadimg") == count
+        assert paths.count("/cgi-bin/material/add_material") == 1
+        assert paths.count("/cgi-bin/freepublish/submit") == 1
+        payload = next(json.loads(body) for path, body in calls if path.endswith("/draft/add"))
+        html = payload["articles"][0]["content"]
+        assert "/admin/api/" not in html and html.count(responses["uploadimg"]["url"]) == count
+        assert all(f"图注 {i}" in html for i in range(count))
+        url = "https://mp.weixin.qq.com/s/image-manuscript"
+        responses["get"] = {"publish_status": 0, "article_id": "img-post",
+                            "article_detail": {"item": [{"article_url": url}]}}
+        receipt = await call("get_publication_status", {"request": {"topic_id": 1, "job_id": result["job_id"]}})
+        assert receipt["public_url"] == url
+        view = web.get(f"/articles/{article_id}", headers=ADMIN).json()
+        assert view["body"] == article["body"] and view["publication_links"][0]["url"] == url
+        with factory() as db:
+            assert db.scalar(select(func.count(Article.id))) == 1
+            assert db.scalar(select(func.count(PublishJob.id))) == 1
 
 
 def test_local_codex_selected_for_one_project(workspace, monkeypatch):

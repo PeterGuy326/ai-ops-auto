@@ -279,20 +279,24 @@ def _sync_article_status(session, article_id: int) -> ArticleStatus | None:
     # SessionLocal has autoflush=False; flush the just-finished job before reading
     # sibling states, otherwise aggregation can observe its previous status.
     session.flush()
-    raw_statuses = session.scalars(
-        select(PublishJob.status)
+    rows = session.execute(
+        select(PublishJob.status, PublishJob.publisher_kind, PublishJob.raw_response)
         .where(PublishJob.article_id == article_id)
         # A failed job replaced by republish_job is historical evidence, not an
         # active fan-out branch.  Counting it would keep a successfully replaced
         # article DEAD forever.
         .where(PublishJob.superseded_by_job_id.is_(None))
     ).all()
-    statuses = [JobStatus(value) for value in raw_statuses]
+    statuses = [JobStatus(row.status) for row in rows]
     if not statuses:
         return article.status
 
     if all(status == JobStatus.SUCCESS for status in statuses):
-        article.status = ArticleStatus.PUBLISHED
+        wechat_review_pending = any(
+            row.publisher_kind == "wechat_mp_api" and (row.raw_response or {}).get("outcome") == "publish_pending"
+            for row in rows
+        )
+        article.status = ArticleStatus.PUBLISHING if wechat_review_pending else ArticleStatus.PUBLISHED
     elif any(status in NONTERMINAL_JOB_STATUSES for status in statuses):
         # A DEAD sibling does not make the article terminal while another fan-out
         # job is still runnable.  Operators should see that work remains active.

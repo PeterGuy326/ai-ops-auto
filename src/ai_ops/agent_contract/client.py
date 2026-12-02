@@ -265,6 +265,7 @@ class AgentContractClient:
         response_type: type[ResponseT],
         *,
         request: BaseModel | None = None,
+        binary: bytes | None = None,
         idempotency_key: str | None = None,
         timeout: float | None = None,
     ) -> ResponseT:
@@ -276,6 +277,9 @@ class AgentContractClient:
             request_options["timeout"] = timeout
         if request is not None:
             request_options["json"] = request.model_dump(mode="json")
+        if binary is not None:
+            headers["Content-Type"] = "application/octet-stream"
+            request_options["content"] = binary
 
         try:
             with self._client.stream(method, path, **request_options) as response:
@@ -383,6 +387,10 @@ class AgentContractClient:
 
     def list_publication_accounts(self, request: creation.ProjectRequest) -> creation.WechatAccounts:
         return self._request("POST", "/v1/creation/wechat/accounts", creation.WechatAccounts, request=request)
+
+    def upload_article_image(self, topic_id: int, data: bytes) -> creation.UploadedArticleImage:
+        return self._request("POST", f"/v1/creation/projects/{topic_id}/images",
+                             creation.UploadedArticleImage, binary=data)
 
     def import_article_file(self, request: creation.ArticleFileRequest, idempotency_key: str) -> creation.CreatedDraft:
         return self._request("POST", "/v1/creation/drafts/import-file", creation.CreatedDraft,

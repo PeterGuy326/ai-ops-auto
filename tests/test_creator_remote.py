@@ -82,6 +82,7 @@ async def test_wechat_receipt_refresh_over_stdio_and_http(workspace, monkeypatch
         ):
             for agent in (local, remote):
                 tools = {tool.name: tool for tool in (await agent.list_tools()).tools}
+                assert ("import_local_markdown" in tools) == (agent is local)
                 hints = tools["get_publication_status"].annotations
                 assert hints.read_only_hint is False and hints.open_world_hint is True
             accounts = await remote.call_tool("list_publication_accounts", {"request": {"topic_id": 1}})

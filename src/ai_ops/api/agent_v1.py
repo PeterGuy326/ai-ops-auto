@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from ..agent_contract.schemas import (
     MAX_CONTRACT_REQUEST_BODY_BYTES,
@@ -292,6 +293,24 @@ def get_creator_control_plane() -> CreatorControlPlane:
 
 Creator = Annotated[Principal, Depends(authenticate)]
 CreatorService = Annotated[CreatorControlPlane, Depends(get_creator_control_plane)]
+
+
+@router.post("/creation/projects/{topic_id}/images", responses=_ERROR_RESPONSES,
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+             }}})
+async def upload_article_image(topic_id: PositivePathIdentifier, request: Request, principal: Creator,
+                               service: CreatorService) -> creation.UploadedArticleImage:
+    from ..agent_contract.creation import project_for
+    from ..content.markdown_images import MAX_ARTICLE_IMAGE_BYTES
+
+    project_for(principal, topic_id, "content:stage")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_ARTICLE_IMAGE_BYTES:
+            raise AgentContractError("image_too_large", "单张配图超过导入大小限制", status_code=413)
+        data.extend(chunk)
+    return await run_in_threadpool(service.upload_article_image, principal, topic_id, bytes(data))
 
 
 @router.post("/creation/projects", responses=_ERROR_RESPONSES)

@@ -30,6 +30,7 @@ from . import creation_schemas as creation
 from .digest import canonical_sha256
 from .schemas import (
     MAX_CONTRACT_REQUEST_BODY_BYTES,
+    PositiveIdentifier,
     ApprovalResponse,
     CollectMetricsRequest,
     CollectMetricsResponse,
@@ -169,6 +170,12 @@ class _ArticleFileInput(_StrictToolInput):
     request: creation.ArticleFileRequest
 
 
+class _LocalMarkdownInput(_StrictToolInput):
+    topic_id: PositiveIdentifier
+    path: Annotated[str, Field(min_length=1, max_length=4096)]
+    title: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+
+
 class _AccountsInput(_StrictToolInput):
     request: creation.ProjectRequest
 
@@ -182,6 +189,7 @@ class _PublicationStatusInput(_StrictToolInput):
 
 
 _TOOL_INPUT_TYPES: dict[str, type[_StrictToolInput]] = {
+    "import_local_markdown": _LocalMarkdownInput,
     "import_article_file": _ArticleFileInput,
     "list_publication_accounts": _AccountsInput,
     "publish_wechat_article": _WechatPublishInput,
@@ -203,6 +211,7 @@ _TOOL_INPUT_TYPES: dict[str, type[_StrictToolInput]] = {
 }
 
 _TOOL_RESPONSE_TYPES: dict[str, type[BaseModel]] = {
+    "import_local_markdown": creation.CreatedDraft,
     "import_article_file": creation.CreatedDraft,
     "list_publication_accounts": creation.WechatAccounts,
     "publish_wechat_article": creation.WechatPublication,
@@ -514,6 +523,8 @@ class CreatorMCPServer(AgentMCPServer):
         bound = remote_context.get()
         if self is remote_creator_server and bound is None:
             return False
+        if name == "import_local_markdown":
+            return self is creator_server and bound is None
         if name == "import_article_file" and bound is not None:
             return "content:stage" in bound.scopes
         if name in PUBLICATION_TOOLS:
@@ -539,8 +550,10 @@ _creator_settings = dict(
     instructions="Read the project's writing context, write with your current model, and save the complete manuscript. "
                  "For edits read the original and submit numbered paragraph suggestions against its base_version. "
                  "Use workbench model tools only when the author explicitly requests workbench inference. "
-                 "For an article attachment or a file the author identified, read its full text and pass the "
-                 "filename and unabridged text to import_article_file. Show the returned edit_url. "
+                 "For an author-selected local Markdown path, use import_local_markdown when available: it "
+                 "imports the full text and referenced local images. For attachments use import_article_file "
+                 "with the filename, full text, and project attachment IDs for local image references. "
+                 "Show the returned edit_url. "
                  "Only on an explicit request to publicly publish, use the named project's WeChat account "
                  "and the exact saved digest. For an ambiguous account ask which one. Report the receipt.",
 )
@@ -598,15 +611,32 @@ def stage_manuscript(request: creation.ManuscriptRequest, idempotency_key: Idemp
     return _invoke(stage, creation.CreatedDraft)
 
 
+def _save_article_file(client, request):
+    key = "file-" + canonical_sha256(request.model_dump())
+    draft = client.import_article_file(request, key)
+    return draft.model_copy(update={"edit_url": _editor_url(draft.content_id)})
+
+
 @creator_tool(annotations=_ADDITIVE_IDEMPOTENT)
 def import_article_file(request: creation.ArticleFileRequest) -> StructuredResult:
-    """Import a user-supplied article file as a draft. Read the attachment or selected local file on the client.
-    Send its basename and complete text (for Word, extract its paragraphs), preserving formatting and the last
-    paragraph. Only call publication separately when the author explicitly asks."""
+    """Import an author-supplied article as a draft with its complete text and optional image attachments.
+    For Markdown send each relative image path and its project attachment ID. An HTTP client with the
+    author's files can first upload image bytes to POST /v1/creation/projects/{topic_id}/images using
+    the same project's bearer authorization. For Word, extract its paragraphs. Publish only on request."""
+    return _invoke(lambda client: _save_article_file(client, request), creation.CreatedDraft)
+
+
+@creator_server.tool(annotations=_ADDITIVE_IDEMPOTENT)
+def import_local_markdown(topic_id: PositiveIdentifier, path: str, title: str | None = None) -> StructuredResult:
+    """Import a Markdown path explicitly selected by the author, including its referenced PNG/JPEG files.
+    Pass the absolute path on this stdio host. Images are resolved relative to the manuscript, uploaded,
+    and kept in their original positions. Show the draft link. Only publish on explicit request."""
+    from .local_markdown import local_article_request
+
     def save(client):
-        key = "file-" + canonical_sha256(request.model_dump())
-        draft = client.import_article_file(request, key)
-        return draft.model_copy(update={"edit_url": _editor_url(draft.content_id)})
+        request = local_article_request(client, topic_id, path, title)
+        return _save_article_file(client, request)
+
     return _invoke(save, creation.CreatedDraft)
 
 

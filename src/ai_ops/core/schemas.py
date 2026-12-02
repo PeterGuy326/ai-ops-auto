@@ -249,6 +249,8 @@ class PublishContent(BaseModel):
     # snapshot and renderer projection. The worker then selects only the bound
     # Publisher and recomputes this projection before any external write.
     exact_approval: bool = Field(default=False, exclude=True, repr=False)
+    # Parallel to images, stable across worker materialization of temporary files.
+    approved_image_refs: list[str] = Field(default_factory=list, exclude=True, repr=False)
     approved_publisher_kind: Optional[str] = Field(default=None, exclude=True, repr=False)
     approved_renderer_payload_digest: Optional[str] = Field(
         default=None,
