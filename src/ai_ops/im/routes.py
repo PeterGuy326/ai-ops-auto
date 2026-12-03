@@ -1,6 +1,7 @@
 import hmac
 from datetime import datetime
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StringConstraints
@@ -32,6 +33,17 @@ def references(
     tag: str | None = Query(None, min_length=1, max_length=64),
 ):
     return store.list_entries(action, limit, before, tag)
+
+
+class ReferenceLink(BaseModel):
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=65536)]
+
+
+@router.post("/references")
+def add_reference(body: ReferenceLink, background_tasks: BackgroundTasks):
+    if store.links(body.url) != [body.url]:
+        raise HTTPException(422, "请输入一条完整的 HTTP(S) 链接")
+    return inbound(store.Inbound(channel="workbench", message_id=str(uuid4()), text=body.url), background_tasks)
 
 
 class Tags(BaseModel):

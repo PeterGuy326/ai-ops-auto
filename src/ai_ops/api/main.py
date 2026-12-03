@@ -52,8 +52,8 @@ from ..core.schemas import (
     TopicStats,
     TopicUpdate,
 )
+from ..im.routes import router as reference_router
 from ..scheduler.worker import execute_job
-from ..im.routes import router as im_router
 from .agent_v1 import router as agent_v1_router
 from .creator_connections import router as creator_connections_router
 from .media_packages import router as media_packages_router
@@ -175,7 +175,7 @@ app.include_router(voice_studio_router)
 app.include_router(publication_evidence_router)
 app.include_router(project_writing_router)
 app.include_router(story_angles_router)
-app.include_router(im_router)
+app.include_router(reference_router)
 
 
 async def desktop_app(scope, receive, send):
@@ -210,8 +210,7 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
         path = request.scope.get("path", "")
         if path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
-            reference_resource = resource == "im/inbound" or resource.split("/", 1)[0] == "references"
-            if not reference_resource and resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents"}:
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
             request.state.admin_browser = True
             request.scope["path"] = "/" + resource

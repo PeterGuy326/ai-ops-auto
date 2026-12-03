@@ -80,7 +80,7 @@ export default function References() {
     refetchInterval: state => state.state.data?.pages.some(page => page.some(item => item.status === "pending")) ? 3000 : false,
   })
   const add = useMutation({
-    mutationFn: () => post("/im/inbound", {channel: "workbench", message_id: crypto.randomUUID(), text: url.trim()}),
+    mutationFn: () => post("/references", {url}),
     onSuccess: async () => { setUrl(""); await client.invalidateQueries({ queryKey: ["references"] }) },
   })
   return <main className="mx-auto w-full max-w-5xl space-y-4">

@@ -1,9 +1,10 @@
 import { Link, useLocation, useNavigate } from "react-router-dom"
-import { Bookmark, CalendarDays, ClipboardCheck, FileClock, Files, House, Monitor, Settings, Users, Wrench } from "lucide-react"
+import { CalendarDays, ClipboardCheck, FileClock, Files, House, Monitor, Settings, Users, Wrench } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { api, type Topic } from "@/lib/api"
 
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger } from "@/components/ui/select"
+import { Bookmark } from "lucide-react"
 
 const navigation = [
   { path: "/workspace", label: "工作台", icon: House },

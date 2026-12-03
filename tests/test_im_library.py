@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import socket
 from concurrent.futures import ThreadPoolExecutor
@@ -11,11 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from ai_ops.agent_contract.creation import CreatorControlPlane
 from ai_ops.api.main import app
 from ai_ops.api import project_writing, story_angles
+from ai_ops.api.agent_v1 import get_creator_control_plane
 from ai_ops.config import settings
 from ai_ops.core.models import (
-    ApprovalRequest, Article, CandidateAnglePlan, CreatorConnection, PublicationPlan, PublishJob, Topic,
+    ApprovalRequest, Article, CandidateAnglePlan, PublicationPlan, PublishJob, Topic,
 )
 from ai_ops.im import feishu, snapshot, store
 from ai_ops.news import project_news
@@ -120,13 +121,14 @@ def test_api_tags_and_note_delivery():
     assert not feishu.reply_one(lambda *_: pytest.fail("unexpected reply"))
 
 
-def test_admin_browser_can_use_reference_routes_with_csrf():
+def test_admin_browser_can_use_reference_routes_with_csrf(monkeypatch):
     client = TestClient(app, base_url="https://127.0.0.1", headers={"X-API-Key": "test-admin"})
     login = client.post("/admin/session")
     assert login.status_code == 200, login.text
     client.headers.pop("X-API-Key")
-    path = "/admin/api/im/inbound"
-    body = {"channel": "workbench", "message_id": "browser-fixture", "text": "一条本机记录"}
+    monkeypatch.setattr(snapshot, "fetch", lambda _: {"title": "浏览器收藏"})
+    path = "/admin/api/references"
+    body = {"url": "https://example.test/browser-fixture"}
     assert client.get("/admin/api/references").status_code == 200
     assert client.post(path, json=body).status_code == 403
     client.headers["X-CSRF-Token"] = login.json()["csrf"]
@@ -389,14 +391,13 @@ def test_explicit_material_reference_is_scoped_pinned_and_compared(owner, author
     article = client.get(f"/articles/{article_id}").json()
     assert article["status"] == "draft" and not article["target_platforms"]
     assert client.get(foreign).status_code == 404
-    token = "aoc_" + "fixture_" * 8
-    with sessions.begin() as db:
-        db.add(CreatorConnection(
-            topic_id=home, name="单项目创作连接",
-            token_sha256=hashlib.sha256(token.encode()).hexdigest(), permissions=["read"],
-        ))
+    monkeypatch.setitem(app.dependency_overrides, get_creator_control_plane,
+                        lambda: CreatorControlPlane(session_factory=sessions))
+    grant = client.post(f"/admin/api/topics/{home}/agent-connections",
+                        json={"name": "单项目创作连接", "permissions": ["read"]})
+    assert grant.status_code == 201
     with closing(TestClient(app)) as agent:
-        auth = {"Authorization": f"Bearer {token}"}
+        auth = {"Authorization": "Bearer " + grant.json()["token"]}
         assert agent.post("/v1/creation/projects", json={}, headers=auth).status_code == 200
         assert agent.get("/references", headers=auth).status_code == 401
         assert agent.get(path, headers=auth).status_code == 401
