@@ -75,3 +75,6 @@ vendor/easel/.env
 vendor/easel/.venv/
 vendor/easel/web/frontend/node_modules/
 vendor/easel/web/frontend/dist/
+
+# Owner-only IM, share inbox and profile outputs.
+/data/personal-profile/

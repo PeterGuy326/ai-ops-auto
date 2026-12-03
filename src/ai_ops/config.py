@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+from .personal_im.base import Target as IMTarget
+
+
 PrincipalType = Literal["agent", "human", "service"]
 
 _GITHUB_PAGES_REPOSITORY_RE = re.compile(
@@ -77,6 +80,9 @@ SCOPE_JOB_READ = "job:read"
 SCOPE_METRICS_COLLECT = "metrics:collect"
 SCOPE_PERFORMANCE_READ = "performance:read"
 
+IM_HUMAN_SCOPES = frozenset({"im:send", "im:read"})
+IM_ASSISTANT_SCOPES = frozenset({"im:inbound:dingtalk", "im:inbound:feishu", "im:inbound:wecom", "im:inbound:ios"})
+
 AGENT_V1_SCOPES = frozenset(
     {
         SCOPE_CONTENT_STAGE,
@@ -132,7 +138,7 @@ class AgentPrincipalConfig(BaseModel):
             raise ValueError("scopes must be non-empty and contain no surrounding whitespace")
         if len(set(values)) != len(values):
             raise ValueError("scopes must be unique within a principal")
-        unknown = set(values) - AGENT_V1_SCOPES
+        unknown = set(values) - (AGENT_V1_SCOPES | IM_HUMAN_SCOPES | IM_ASSISTANT_SCOPES)
         if unknown:
             raise ValueError("scopes contain an unknown Agent contract v1 scope")
         return values
@@ -141,6 +147,10 @@ class AgentPrincipalConfig(BaseModel):
     def _restrict_approval_decision(self):
         if self.type != "human" and HUMAN_APPROVAL_SCOPES.intersection(self.scopes):
             raise ValueError("only human principals may receive approval read/decide scopes")
+        if self.type != "human" and IM_HUMAN_SCOPES.intersection(self.scopes):
+            raise ValueError("only human principals may receive personal IM send/read scopes")
+        if self.type != "service" and IM_ASSISTANT_SCOPES.intersection(self.scopes) - {"im:inbound:ios"}:
+            raise ValueError("only service principals may receive assistant ingress scopes")
         return self
 
 
@@ -735,6 +745,15 @@ class Settings(BaseSettings):
     lark_cli_chat_ids: str = ""
     # lark-cli subprocess 总超时（秒）—— 兜底防 cli 本身卡死拖垮主业务
     lark_cli_timeout_seconds: int = 15
+
+    # Personal IM, separate from alerting and the deployed Feishu collection roles.
+    im_targets: list[IMTarget] = Field(default_factory=list)
+    im_dingtalk_profile: str = ""
+    im_feishu_profile: str = ""
+    im_assistant_owners: dict[str, str] = Field(default_factory=dict)
+    wecom_corp_id: str = ""
+    wecom_secret: SecretStr = SecretStr("")
+    wecom_agent_id: int = 0
 
     # ====== Video Clipper · FunClip（智能视频剪辑，阿里达摩院/ModelScope 开源）======
     # 外置 FunClip 仓库路径（git clone https://github.com/modelscope/FunClip）
