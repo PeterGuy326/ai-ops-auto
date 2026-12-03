@@ -21,10 +21,17 @@ def collect(data_dir: Path, owner: str, since: str, until: str) -> list[dict]:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         records = db.execute("""
+            WITH reference_deliveries AS (
+                SELECT e.delivery_id, e.id AS entry_id FROM entries e
+                UNION
+                SELECT r.delivery_id, r.entry_id FROM repeated_links r
+            )
             SELECT e.id, e.url, e.snapshot, e.tags, d.received_at, d.message_id
-            FROM entries e JOIN deliveries d ON d.id=e.delivery_id
+            FROM reference_deliveries v
+            JOIN entries e ON e.id=v.entry_id
+            JOIN deliveries d ON d.id=v.delivery_id
             WHERE e.action='forward' AND d.channel='feishu'
-              AND d.reply_at IS NOT NULL
+              AND (d.reply_at IS NOT NULL OR d.reply_attempts > 0)
               AND e.id NOT IN (SELECT entry_id FROM removed_entries)
         """)
         for item in records:
@@ -39,7 +46,7 @@ def collect(data_dir: Path, owner: str, since: str, until: str) -> list[dict]:
             platform, kind = link_origin(url)
             snap = json.loads(item["snapshot"]) if item["snapshot"] else {}
             rows.append({
-                "id": f"feishu-reference:{item['id']}", "source": "feishu_reference",
+                "id": f"feishu-reference:{item['message_id']}:{item['id']}", "source": "feishu_reference",
                 "occurred_at": occurred_at, "details": {
                     "authorization": "feishu_private_reference", "owner": owner,
                     "source_id": item["message_id"], "url": url, "platform": platform,

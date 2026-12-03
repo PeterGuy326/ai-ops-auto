@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
@@ -12,6 +12,7 @@ from ..personal_im.inbound import archive_assistant
 from ..personal_im.mobile import MobileShare, archive_share
 from ..personal_im.router import SendConflict, options, send
 from ..personal_im.store import Store
+from ..profile.collect.snapshots import collect as collect_snapshots
 from .auth import _bearer_scheme, authenticate, require_api_key
 from .dependencies import get_session
 
@@ -69,6 +70,7 @@ def messages(
 def inbound(
     body: Annotated[AssistantEvent | MobileShare, Body(discriminator="channel")],
     response: Response,
+    background: BackgroundTasks,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_session),
     store: Store = Depends(personal_store),
@@ -80,8 +82,12 @@ def inbound(
     response.headers["Cache-Control"] = "no-store"
     try:
         if isinstance(body, MobileShare):
-            return archive_share(body, principal.principal_id, store)
-        return archive_assistant(body, principal.principal_id, store)
+            result = archive_share(body, principal.principal_id, store)
+        else:
+            result = archive_assistant(body, principal.principal_id, store)
+        if settings.profile_public_snapshots and result["target"] in {"save", "taste"} and not result["duplicate"]:
+            background.add_task(collect_snapshots, store)
+        return result
     except SendConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except PermissionError as exc:

@@ -27,14 +27,17 @@ def public_link(value: str) -> str:
     return value
 
 
-def extract_link(text: str) -> str | None:
-    candidates = _URL.finditer(text)
-    for match in candidates:
+def extract_links(text: str) -> list[str]:
+    links = {}
+    for match in _URL.finditer(text):
+        value = match.group().rstrip("，。；！？、.,!]")
+        while value.endswith(")") and value.count(")") > value.count("("):
+            value = value[:-1]
         try:
-            return public_link(match.group().rstrip("),.!]}>"))
+            links[public_link(value)] = None
         except ValueError:
             continue
-    return None
+    return list(links)
 
 
 def link_origin(url: str | None) -> tuple[str, str]:
@@ -77,14 +80,14 @@ def archive_assistant(event: AssistantEvent, principal: str, store: Store) -> di
     if not owner or event.sender != owner:
         raise PermissionError("assistant sender is not the configured owner")
     occurred_at = timestamp(datetime.fromisoformat(event.occurred_at)) if event.occurred_at else timestamp()
-    url = extract_link(event.text)
-    tag = event.context_tag or ("save" if url else "note")
+    urls = extract_links(event.text)
+    tag = event.context_tag or ("save" if urls else "note")
     event_id = stable_id(event.channel, event.sender, event.event_id)
     fingerprint = stable_id(event.model_dump_json())
     provenance = {"source": event.channel, "source_id": event.event_id, "owner": event.sender,
                   "authorization": "owner_message_to_assistant", "fingerprint": fingerprint}
-    if url:
-        provenance["url"] = url
+    if urls:
+        provenance["url"] = urls[0]
     row = {
         "id": event_id, "channel": event.channel, "peer": event.sender, "direction": "in",
         "text": event.text, "sent_at": occurred_at, "context_tag": tag, "principal": principal,
@@ -94,10 +97,12 @@ def archive_assistant(event: AssistantEvent, principal: str, store: Store) -> di
         previous, inserted = Store.insert_message(db, row)
         if previous["details"]["fingerprint"] != fingerprint:
             raise SendConflict("event_id was already used")
-        if tag == "save":
-            platform, content_type = link_origin(url)
-            record_taste(db, source=event.channel, event_key=event_id, occurred_at=occurred_at, details={
-                **provenance, "action": "collect", "platform": platform, "content_type": content_type,
-                "title": None, "text": event.text, "capture_steps": 1,
-            })
+        if inserted and tag == "save":
+            for index, url in enumerate(urls or [None]):
+                platform, content_type = link_origin(url)
+                key = f"{event_id}:{index}" if index else event_id
+                record_taste(db, source=event.channel, event_key=key, occurred_at=occurred_at, details={
+                    **provenance, "url": url, "action": "collect", "platform": platform,
+                    "content_type": content_type, "title": None, "text": event.text, "capture_steps": 1,
+                })
         return {"id": event_id, "status": "archived", "duplicate": not inserted, "target": tag}

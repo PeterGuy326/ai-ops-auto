@@ -212,9 +212,13 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         path = request.scope.get("path", "")
-        if path.startswith("/admin/api/"):
+        if path in {"/admin/api/im/send", "/admin/api/im/messages", "/admin/api/profile"}:
+            request.state.admin_browser = True
+            request.scope["path"] = path.removeprefix("/admin/api")
+            request.scope["raw_path"] = request.scope["path"].encode("utf-8")
+        elif path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
-            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references", "im", "profile"}:
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
             request.state.admin_browser = True
             request.scope["path"] = "/" + resource

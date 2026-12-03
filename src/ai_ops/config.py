@@ -753,6 +753,7 @@ class Settings(BaseSettings):
     im_dingtalk_profile: str = ""
     im_feishu_profile: str = ""
     profile_feishu_reference_owner: str = ""
+    profile_public_snapshots: bool = False
     im_assistant_owners: dict[str, str] = Field(default_factory=dict)
     wecom_corp_id: str = ""
     wecom_secret: SecretStr = SecretStr("")

@@ -80,3 +80,19 @@ def import_taste(
     except (OSError, ValueError):
         raise typer.BadParameter("invalid action export; check the source, stable IDs, links and timestamps") from None
     typer.echo(json.dumps(result))
+
+
+@profile_app.command("capture")
+def capture_command(
+    limit: Annotated[int, typer.Option(min=1, max=100)] = 10,
+    retry_failed: bool = False,
+):
+    """Store public-page snapshots for already authorized shares."""
+    from ..config import settings
+    from ..personal_im.store import Store
+    from .collect.snapshots import collect
+
+    result = collect(Store(settings.data_dir), limit=limit, retry_failed=retry_failed)
+    typer.echo(json.dumps(result))
+    if result["state"] != "complete":
+        raise typer.Exit(1)

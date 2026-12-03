@@ -97,17 +97,56 @@ def test_existing_feishu_library_consumes_only_bot_verified_archives(monkeypatch
     ref.parent.mkdir()
     with closing(sqlite3.connect(ref)) as db, db:
         db.executescript("""
-            CREATE TABLE deliveries (id, channel, message_id, received_at, reply_at);
+            CREATE TABLE deliveries (id, channel, message_id, received_at, reply_at, reply_attempts);
             CREATE TABLE entries (id, delivery_id, action, url, snapshot, tags);
             CREATE TABLE removed_entries (entry_id);
-            INSERT INTO deliveries VALUES (1, 'feishu', 'signed', '2026-11-25 00:00:00', 0),
-                (2, 'feishu', 'legacy', '2026-11-25 00:00:00', NULL);
+            CREATE TABLE repeated_links (delivery_id, entry_id);
+            INSERT INTO deliveries VALUES (1, 'feishu', 'signed', '2026-11-25 00:00:00', NULL, 1),
+                (2, 'feishu', 'legacy', '2026-11-25 00:00:00', NULL, 0),
+                (3, 'feishu', 'repeated', '2026-11-25 00:00:10', 0, 0);
+            INSERT INTO repeated_links VALUES (3, 1);
             INSERT INTO entries VALUES (1, 1, 'forward', 'https://github.com/fixture/item',
                  '{"title":"Snapshot", "author":"Writer"}', '["methods"]'),
                 (2, 2, 'forward', 'https://github.com/fixture/legacy', NULL, '[]');
         """)
     data = overview(Store(tmp_path))
-    assert data["libraries"]["taste"]["total"] == 1
+    assert data["libraries"]["taste"]["total"] == 2
     assert data["recent"]["taste"][0]["title"] == "Snapshot"
     with closing(sqlite3.connect(ref)) as db:
         assert db.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 2
+
+
+def test_snapshot_enrichment_only_reads_the_authorized_links(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ai_ops.profile.collect import snapshots
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "im_assistant_owners", {"dingtalk": "owner"})
+    store = Store(tmp_path)
+    source = "https://www.bilibili.com/video/BVfixture"
+    archive_assistant(AssistantEvent(
+        channel="dingtalk", sender="owner", event_id="fixture",
+        text=f"{source} https://www.zhihu.com/question/123",
+    ), "fixture", store)
+    calls = []
+
+    class Unavailable(Exception):
+        pass
+
+    def fetch(url):
+        calls.append(url)
+        if url != source:
+            raise Unavailable
+        return {"author": "Writer", "title": "Page", "text": "正文", "images": [],
+                "structure": {"opening_style": "question", "paragraph_lengths": [2]}}
+
+    monkeypatch.setattr(snapshots, "import_module", lambda _: SimpleNamespace(fetch=fetch, SnapshotUnavailable=Unavailable))
+    assert snapshots.collect(store) == {"state": "complete", "captured": 1, "unavailable": 1}
+    assert snapshots.collect(store)["captured"] == 0
+    with store.connect() as db:
+        rows = [json.loads(row["details"]) for row in db.execute("SELECT details FROM taste_records")]
+        page = next(row for row in rows if row["url"] == source)
+        assert page["snapshot"]["text"] == "正文"
+        assert page["author"] == "Writer"
+    assert len(calls) == 2

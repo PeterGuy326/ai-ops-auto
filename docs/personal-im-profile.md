@@ -51,3 +51,5 @@ ai-ops profile status
 ## iOS 分享
 
 安装及设备授权见 [iOS 分享扩展](../ios/CreatorShare/README.md)。链接归品味库，用户明确确认本人写的文本归语料库。服务器在同一事务记录分享原始数据和投影，用分享 UUID 识别重试。
+
+专用入站中的分享链接可由参考库已有的公开网页读取器补充正文、作者、封面链接和段落结构。安装参考库后设置 `PROFILE_PUBLIC_SNAPSHOTS=true`，或运行 `ai-ops profile capture` 补处理。登录验证页、仅 App 可见内容或无可读正文的链接保留原始归档并标为不可读。网页快照不会下载视频或提取画面帧。
