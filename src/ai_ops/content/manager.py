@@ -178,6 +178,10 @@ def transition_status(session: Session, article_id: int, target: ArticleStatus) 
         raise ValueError(f"article {article_id} not found")
     if not _can_transition(a.status, target):
         raise ValueError(f"非法状态转换 {a.status} → {target}")
+    if a.status == ArticleStatus.DRAFT and target == ArticleStatus.READY:
+        from .distributor import approve
+
+        return _to_article_out(approve(session, article_id))
     a.status = target
     session.flush()
     return _to_article_out(a)

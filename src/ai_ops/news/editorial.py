@@ -64,7 +64,10 @@ async def write_editions(
     brief: str | None = None,
     research: dict[str, str] | None = None,
 ) -> Editions:
+    from .editorial_line import read_line
+
     common = {
+        "内容路线": read_line(),
         "source": story.source,
         "title": story.title,
         "published": story.published,

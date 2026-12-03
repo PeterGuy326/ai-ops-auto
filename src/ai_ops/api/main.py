@@ -305,7 +305,7 @@ def news_desk(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.desk import snapshot
     if topic_id is not None:
         from ..news import project_news
-        return project_news.snapshot(check_project(db, topic_id))
+        return project_news.snapshot(check_project(db, topic_id), db)
     return snapshot()
 
 
@@ -380,12 +380,17 @@ def news_editorial_line():
 def news_editorial_line_save(body: dict):
     """Replace the content line. Verdicts made against the old line go stale automatically."""
     from ..news.editorial_line import LINE_FILE, line_hash, summary
+    from ..news.series import targets
 
     text = body.get("line")
     if not isinstance(text, str) or not text.strip():
         raise HTTPException(422, "路线内容不能为空")
     if len(text) > 20000:
         raise HTTPException(422, "路线内容过长")
+    try:
+        targets(text)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     LINE_FILE.write_text(text, encoding="utf-8")
     return {**summary(), "saved_line_hash": line_hash()}
 
@@ -406,7 +411,7 @@ async def news_scan(topic_id: int | None = None, db: Session = Depends(get_sessi
     from ..news.workflow import scan
     if topic_id is not None:
         from ..news import project_news
-        return await project_news.scan(check_project(db, topic_id))
+        return await project_news.scan(check_project(db, topic_id), session=db)
     _, errors = await scan(168)
     return {"errors": errors}
 

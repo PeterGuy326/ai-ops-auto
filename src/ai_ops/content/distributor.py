@@ -316,20 +316,10 @@ def import_published_bulk(
     return out
 
 
-def approve(session: Session, article_id: int) -> Article:
-    """人工审核通过：DRAFT → READY。
+def require_editorial_review(session: Session, art: Article) -> None:
+    from .project_writing import require_news_review
 
-    流水线做的稿（带 ``_tech_news``）还要过内容路线这一关：必须有一份针对当前路线、
-    结论为「符合」的审核记录，否则不能进入可发布状态。主人手写的稿和归档作品不受影响。
-    """
-    art = session.get(Article, article_id)
-    if art is None:
-        raise ValueError(f"素材 {article_id} 不存在")
-    from .manager import is_personal_edition
-    if is_personal_edition(session, article_id):
-        raise ValueError("平台稿需通过绑定账号和时间的发布计划审批")
-    if art.status != ArticleStatus.DRAFT:
-        raise ValueError(f"只有 DRAFT(待审) 可审核通过，当前 {art.status}")
+    require_news_review(session, art)
     if isinstance((art.extra or {}).get("_tech_news"), dict):
         from ..core.models import ArticleEditorial, ProjectWritingProfile
         from ..news.editorial_line import current
@@ -349,6 +339,23 @@ def approve(session: Session, article_id: int) -> Article:
             raise ValueError(
                 "这篇稿不符合内容路线，不能发布。" + (verdict.get("reason") or "")[:120]
             )
+
+
+def approve(session: Session, article_id: int) -> Article:
+    """人工审核通过：DRAFT → READY。
+
+    流水线做的稿（带 ``_tech_news``）还要过内容路线这一关：必须有一份针对当前路线、
+    结论为「符合」的审核记录，否则不能进入可发布状态。主人手写的稿和归档作品不受影响。
+    """
+    art = session.get(Article, article_id)
+    if art is None:
+        raise ValueError(f"素材 {article_id} 不存在")
+    from .manager import is_personal_edition
+    if is_personal_edition(session, article_id):
+        raise ValueError("平台稿需通过绑定账号和时间的发布计划审批")
+    if art.status != ArticleStatus.DRAFT:
+        raise ValueError(f"只有 DRAFT(待审) 可审核通过，当前 {art.status}")
+    require_editorial_review(session, art)
     art.status = ArticleStatus.READY
     session.flush()
     return art
@@ -378,6 +385,7 @@ def distribute(
     if require_ready and art.status != ArticleStatus.READY:
         raise ValueError(f"素材未审核通过（需 READY，当前 {art.status}），不能分发。请先 approve。")
 
+    require_editorial_review(session, art)
     accounts = _resolve_accounts(session, art, account_ids)
     if not accounts:
         raise ValueError("没有可分发的目标账号（检查 target_platforms / account_ids）")

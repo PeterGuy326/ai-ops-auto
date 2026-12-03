@@ -57,6 +57,33 @@ def default_voice(db: Session, topic_id: int, context: dict) -> WritingVoice | N
     return voice if voice and voice.topic_id == topic_id else None
 
 
+def is_project_news(article):
+    extra = article.extra or {}
+    return bool(extra.get("project_news") or (extra.get("candidate_angle") or {}).get("candidate_id"))
+
+
+def review_context(db, article):
+    context = writing_context(db, article.topic_id)
+    if is_project_news(article):
+        from ..news.editorial_line import read_line
+
+        context["editorial_line"] = read_line()
+    return context
+
+
+def require_news_review(db, article):
+    if not is_project_news(article):
+        return
+    from ..core.models import ArticleEditorial
+
+    history = db.get(ArticleEditorial, article.id)
+    verdict = (history.record if history else {}).get("writing_review")
+    if not verdict or verdict["version"] != review_version(article, review_context(db, article)):
+        raise ValueError("这篇新闻还没通过当前内容路线审核，请到「内容路线」审核")
+    if not verdict["conforms"]:
+        raise ValueError("这篇新闻不符合内容路线，请修改后重审")
+
+
 def review_version(article, context) -> str:
     return canonical_sha256({"title": article.title, "body": article.body, "project": context})
 

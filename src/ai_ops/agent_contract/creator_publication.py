@@ -60,6 +60,12 @@ def schedule_publication(plane, db, principal, request):
         raise AgentContractError("draft_not_found", "本项目没有这篇稿件", status_code=404)
     if article.status != ArticleStatus.DRAFT:
         raise AgentContractError("draft_not_publishable", "稿件已进入发布流程，请查看原发布记录", status_code=409)
+    from ..content.distributor import require_editorial_review
+
+    try:
+        require_editorial_review(db, article)
+    except ValueError as exc:
+        raise AgentContractError("editorial_review_required", str(exc), status_code=409) from exc
     account = db.get(Account, request.account_id)
     if not account or account.topic_id != request.topic_id or account.platform != Platform.WECHAT_MP:
         raise AgentContractError("target_unavailable", "请选择本项目内的公众号", status_code=404)

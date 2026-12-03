@@ -124,7 +124,9 @@ def scan(hours: int = typer.Option(48, min=1), query: str = "", topic_id: int | 
     if topic_id is not None:
         from . import project_news
         checked_directory(topic_id)
-        show(asyncio.run(project_news.scan(topic_id, hours, query)))
+        from ..core.db import session_scope
+        with session_scope() as session:
+            show(asyncio.run(project_news.scan(topic_id, hours, query, session=session)))
         return
     stories, errors = asyncio.run(fetch(hours, query))
     show({"sources_failed": errors, "stories": [s.summary(datetime.now(UTC)) for s in stories]})
@@ -233,12 +235,11 @@ def watch(draft: bool = typer.Option(False, "--draft/--scan-only"), once: bool =
           topic_id: int | None = None):
     """每十分钟扫描，--draft 同时发送选题并制作已获同意的草稿。"""
     from ..config import settings
-    from . import project_news
+    from ..core.db import session_scope
+    from . import project_automation, project_news
     from .workflow import poll
     if topic_id is not None:
         checked_directory(topic_id)
-        if draft:
-            raise typer.BadParameter("项目选题请使用 --scan-only，再到项目工作台批准并选定角度")
 
     async def run():
         while True:
@@ -246,8 +247,17 @@ def watch(draft: bool = typer.Option(False, "--draft/--scan-only"), once: bool =
             try:
                 if topic_id is None:
                     await poll(draft=draft)
+                elif draft:
+                    with session_scope() as session:
+                        if not once:
+                            await project_automation.due(session, topic_id)
+                        result = await project_automation.run(session, topic_id)
+                    show(result)
+                    if once and result["status"] == "error":
+                        raise typer.Exit(2)
                 else:
-                    show(await project_news.scan(topic_id))
+                    with session_scope() as session:
+                        show(await project_news.scan(topic_id, session=session))
             except Exception as exc:
                 if once:
                     raise
@@ -334,7 +344,9 @@ def project_candidates(topic_id: int = typer.Option(..., min=1)):
     """查看本项目的选题池与人工决定。"""
     from . import project_news
     checked_directory(topic_id)
-    show(project_news.snapshot(topic_id)["candidates"])
+    from ..core.db import session_scope
+    with session_scope() as session:
+        show(project_news.snapshot(topic_id, session)["candidates"])
 
 
 @news_app.command("suggest")
@@ -378,10 +390,21 @@ def desk(days: int = typer.Option(7, min=1, max=90)):
 
 
 @news_app.command()
-def due():
+def due(topic_id: int | None = None):
     """Orca 自动化预检，发现待送审或新决定返回 0，空闲返回 1。"""
     from .workflow import due as check
 
+    if topic_id is not None:
+        from ..core.db import session_scope
+        from . import project_automation
+
+        checked_directory(topic_id)
+        with session_scope() as session:
+            result = asyncio.run(project_automation.due(session, topic_id))
+        show(result)
+        if result["due"]:
+            return
+        raise typer.Exit(2 if result["status"] in {"error", "degraded"} else 1)
     if asyncio.run(check()):
         typer.echo("有可处理的选题")
         return

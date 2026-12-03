@@ -85,6 +85,8 @@ jobs:
               "ai_ops/api/templates/account_detail.html",
               "share/ai-ops-auto/prompts/accounts/_template.md",
               "share/ai-ops-auto/alembic.ini",
+              "share/ai-ops-auto/docs/editorial-line.md",
+              "share/ai-ops-auto/docs/styles/fengji-v1.json",
               "share/ai-ops-auto/alembic/env.py",
           }
           required_suffixes.update(
@@ -338,6 +340,12 @@ jobs:
 
 
           asyncio.run(verify_installed_mcp_stdio())
+
+          from ai_ops.news.series import targets
+          from ai_ops.news.style import read_style
+
+          assert len(targets()) == 5
+          assert read_style(None)["version"] == "fengji-v1"
           PY
 
   postgres:
