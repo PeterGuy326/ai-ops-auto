@@ -16,6 +16,7 @@ MODES = {
     "analysis": "解读。从读者的问题切入，用公告里的具体证据回答，再讲尚待观察的事。",
     "spoken": "口播。短句，一口气只讲一件事，换镜头时用自然的承接句。",
 }
+GENERIC = {"name": "通用科技编辑", "version": "generic-v1", "modes": MODES}
 
 
 def written_voice_rules(articles: list[str]) -> str:
