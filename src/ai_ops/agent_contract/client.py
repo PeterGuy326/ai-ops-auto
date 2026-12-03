@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 from typing import Any, TypeVar
 from urllib.parse import quote
 
@@ -42,6 +41,7 @@ from .schemas import (
     StageContentRequest,
     StageContentResponse,
 )
+from . import creation_schemas as creation
 
 
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8000"
@@ -265,14 +265,21 @@ class AgentContractClient:
         response_type: type[ResponseT],
         *,
         request: BaseModel | None = None,
+        binary: bytes | None = None,
         idempotency_key: str | None = None,
+        timeout: float | None = None,
     ) -> ResponseT:
         headers: dict[str, str] = {}
         if idempotency_key is not None:
             headers["Idempotency-Key"] = _idempotency_key(idempotency_key)
         request_options: dict[str, Any] = {"headers": headers}
+        if timeout is not None:
+            request_options["timeout"] = timeout
         if request is not None:
             request_options["json"] = request.model_dump(mode="json")
+        if binary is not None:
+            headers["Content-Type"] = "application/octet-stream"
+            request_options["content"] = binary
 
         try:
             with self._client.stream(method, path, **request_options) as response:
@@ -366,6 +373,48 @@ class AgentContractClient:
             idempotency_key=idempotency_key,
         )
 
+    def list_projects(self) -> creation.Projects:
+        return self._request("POST", "/v1/creation/projects", creation.Projects, request=creation.ProjectsRequest())
+
+    def get_writing_context(self, request: creation.ContextRequest) -> creation.WritingContext:
+        return self._request("POST", "/v1/creation/context", creation.WritingContext, request=request)
+
+    def list_drafts(self, request: creation.ListDraftsRequest) -> creation.DraftPage:
+        return self._request("POST", "/v1/creation/drafts/search", creation.DraftPage, request=request)
+
+    def get_draft(self, request: creation.DraftRequest) -> creation.DraftDetail:
+        return self._request("POST", "/v1/creation/drafts/read", creation.DraftDetail, request=request)
+
+    def list_publication_accounts(self, request: creation.ProjectRequest) -> creation.WechatAccounts:
+        return self._request("POST", "/v1/creation/wechat/accounts", creation.WechatAccounts, request=request)
+
+    def upload_article_image(self, topic_id: int, data: bytes) -> creation.UploadedArticleImage:
+        return self._request("POST", f"/v1/creation/projects/{topic_id}/images",
+                             creation.UploadedArticleImage, binary=data)
+
+    def import_article_file(self, request: creation.ArticleFileRequest, idempotency_key: str) -> creation.CreatedDraft:
+        return self._request("POST", "/v1/creation/drafts/import-file", creation.CreatedDraft,
+                             request=request, idempotency_key=idempotency_key)
+
+    def publish_wechat_article(self, request: creation.PublishWechatRequest, idempotency_key: str) -> creation.WechatPublication:
+        return self._request("POST", "/v1/creation/wechat/publish", creation.WechatPublication,
+                             request=request, idempotency_key=idempotency_key, timeout=190)
+
+    def get_publication_status(self, request: creation.PublicationLookup) -> creation.WechatPublication:
+        return self._request("POST", "/v1/creation/wechat/status", creation.WechatPublication, request=request, timeout=60)
+
+    def propose_revision(self, request: creation.RevisionRequest, idempotency_key: str) -> creation.RevisionResponse:
+        return self._request("POST", "/v1/creation/drafts/propose", creation.RevisionResponse,
+                             request=request, idempotency_key=idempotency_key)
+
+    def generate_draft(self, request: creation.GenerateDraftRequest, idempotency_key: str) -> creation.CreatedDraft:
+        return self._request("POST", "/v1/creation/drafts/generate", creation.CreatedDraft,
+                             request=request, idempotency_key=idempotency_key, timeout=190)
+
+    def optimize_draft(self, request: creation.OptimizeDraftRequest, idempotency_key: str) -> creation.RevisionResponse:
+        return self._request("POST", "/v1/creation/drafts/optimize", creation.RevisionResponse,
+                             request=request, idempotency_key=idempotency_key, timeout=190)
+
     def plan_publication(
         self,
         request: PlanPublicationRequest | Mapping[str, Any],
@@ -444,7 +493,8 @@ class AgentContractClient:
         output_committed = False
         expected_output_inode: tuple[int, int] | None = None
         try:
-            temp_fd, temp_name = tempfile.mkstemp(
+            from ..core.private_files import private_tempfile
+            temp_fd, temp_name = private_tempfile(
                 prefix=".ai-ops-approval-asset-",
                 suffix=".tmp",
                 dir=parent,
@@ -518,10 +568,6 @@ class AgentContractClient:
                         output.write(chunk)
                     output.flush()
                     os.fsync(output.fileno())
-                    try:
-                        os.fchmod(output.fileno(), 0o600)
-                    except OSError:
-                        pass
                 if total != expected_size or digest.hexdigest() != expected_sha256:
                     raise ClientError(
                         "asset_integrity_failed",
@@ -595,13 +641,13 @@ class AgentContractClient:
                 "Approval asset could not be saved",
             ) from None
         finally:
-            if output_linked and not output_committed and expected_output_inode is not None:
-                _unlink_if_inode_matches(output_path, expected_output_inode)
             if temp_fd >= 0:
                 try:
                     os.close(temp_fd)
                 except OSError:
                     pass
+            if output_linked and not output_committed and expected_output_inode is not None:
+                _unlink_if_inode_matches(output_path, expected_output_inode)
             if temp_path is not None:
                 try:
                     temp_path.unlink(missing_ok=True)

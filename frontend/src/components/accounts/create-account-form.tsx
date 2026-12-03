@@ -24,10 +24,12 @@ const PLATFORMS = Object.entries(platformNames).map(([value, label]) => ({value,
 export function CreateAccountForm({
   defaultTopicId,
   loginPlatform,
+  browserLogin = false,
   onCreated,
   onCancel,
 }: {
   defaultTopicId?: number | null
+  browserLogin?: boolean
   loginPlatform?: string
   onCreated?: (id: number) => void
   onCancel?: () => void
@@ -40,6 +42,7 @@ export function CreateAccountForm({
   const [topicId, setTopicId] = useState<string>(
     defaultTopicId ? String(defaultTopicId) : "",
   )
+  const [identifier, setIdentifier] = useState("")
   const [quota, setQuota] = useState<string>("5")
   const [error, setError] = useState<string | null>(null)
 
@@ -63,6 +66,7 @@ export function CreateAccountForm({
     mut.mutate({
       platform,
       nickname: nickname.trim(),
+      platform_identifier: identifier.trim(),
       topic_id: Number(topicId),
       daily_quota: Number(quota) || 5,
     })
@@ -102,10 +106,16 @@ export function CreateAccountForm({
       </div>
 
       <div className="space-y-2">
+        <Label htmlFor="platform-identifier">平台账号标识</Label>
+        <Input id="platform-identifier" maxLength={128}
+          placeholder={platform === "douyin" ? "例如个人主页上的抖音号" : platform === "wechat_mp" ? "例如公众号原始 ID" : "填写平台显示的账号标识"}
+          value={identifier} onChange={e => setIdentifier(e.target.value)}/>
+      </div>
+      <div className="space-y-2">
         <Label htmlFor="account-topic">
-          所属专题 * <span className="text-muted-foreground text-xs">（required）</span>
+          所属项目 *
         </Label>
-        <Select value={topicId} onValueChange={setTopicId}>
+        <Select disabled={!!defaultTopicId} value={topicId} onValueChange={setTopicId}>
           <SelectTrigger id="account-topic" className="w-full">
             <SelectValue placeholder="选择一个专题" />
           </SelectTrigger>
@@ -153,7 +163,7 @@ export function CreateAccountForm({
           </Button>
         )}
         <Button type="submit" disabled={mut.isPending}>
-          {mut.isPending ? "登记中…" : loginPlatform ? "登记并打开登录窗口" : "创建账号"}
+          {mut.isPending ? "登记中…" : browserLogin ? "登记并打开登录窗口" : "登记账号"}
         </Button>
       </div>
     </form>

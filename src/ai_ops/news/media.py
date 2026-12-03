@@ -116,18 +116,31 @@ async def capture(story: Story, directory: Path, case_url: str | None) -> dict:
         return result
 
 
+class CJKFontUnavailable(ValueError):
+    """A readable Chinese font is required for a title card."""
+
+
 def font(size, bold=False):
     explicit = os.environ.get("TECH_NEWS_FONT")
     if explicit:
-        return ImageFont.truetype(explicit, size)
-    face = "NotoSansCJK-Bold.ttc" if bold else "NotoSansCJK-Regular.ttc"
+        try:
+            return ImageFont.truetype(explicit, size)
+        except OSError:
+            raise CJKFontUnavailable("TECH_NEWS_FONT 指定的字体无法读取") from None
+    noto = Path("/usr/share/fonts/opentype/noto")
+    weights = ("Bold", "Regular") if bold else ("Regular", "Bold")
     for candidate in (
-        Path("/usr/share/fonts/opentype/noto") / face,
+        *(noto / f"NotoSansCJK-{weight}.ttc" for weight in weights),
+        Path("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
+        Path("/System/Library/Fonts/PingFang.ttc"),
         Path("C:/Windows/Fonts/msyh.ttc"),
     ):
         if candidate.is_file():
-            return ImageFont.truetype(str(candidate), size)
-    raise ValueError("请通过 TECH_NEWS_FONT 指定中文字体文件")
+            try:
+                return ImageFont.truetype(str(candidate), size)
+            except OSError:
+                continue
+    raise CJKFontUnavailable("请通过 TECH_NEWS_FONT 指定中文字体文件")
 
 
 def lines(text, face, width):
@@ -210,14 +223,15 @@ def make_cover(directory: Path, story: Story, heading: str):
 
 
 def narrate(script: str, path: Path):
-    if shutil.which("powershell.exe") and shutil.which("wslpath"):
-        # Pass text and pathname as data, including Chinese characters, across WSL.
-        target = subprocess.check_output(["wslpath", "-w", str(path.resolve())], text=True).strip()
-        data = base64.b64encode(json.dumps([script, target], ensure_ascii=False).encode()).decode()
+    if shutil.which("powershell.exe") and (os.name == "nt" or shutil.which("wslpath")):
+        target = str(path.resolve()) if os.name == "nt" else subprocess.check_output(
+            ["wslpath", "-w", str(path.resolve())], text=True
+        ).strip()
         command = """
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
-$argsData = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('DATA')))
+[Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+$argsData = ConvertFrom-Json ([Console]::In.ReadToEnd())
 $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
 $voice = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'zh-CN' } | Select-Object -First 1
 if (!$voice) { throw 'Chinese voice unavailable' }
@@ -225,15 +239,17 @@ $s.SelectVoice($voice.VoiceInfo.Name)
 $s.SetOutputToWaveFile($argsData[1])
 $s.Speak($argsData[0])
 $s.Dispose()
-""".replace("DATA", data)
+"""
         encoded = base64.b64encode(command.encode("utf-16le")).decode()
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+        stdin = json.dumps([script, target], ensure_ascii=False).encode("utf-8")
     else:
         exe = shutil.which("espeak-ng")
         if not exe:
-            raise ValueError("需要 espeak-ng 普通话语音，或 WSL 中的 Windows 中文语音")
-        cmd = [exe, "-v", "cmn", "-s", "165", "-w", str(path), "--", script]
-    subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+            raise ValueError("请安装本机中文语音或 espeak-ng，或上传自己的录音")
+        cmd = [exe, "-v", "cmn", "-s", "165", "-w", str(path), "--stdin"]
+        stdin = script.encode("utf-8")
+    subprocess.run(cmd, input=stdin, check=True, capture_output=True, timeout=180)
 
 
 def render_video(directory: Path, editions: Editions, shots: list[Path]) -> float:

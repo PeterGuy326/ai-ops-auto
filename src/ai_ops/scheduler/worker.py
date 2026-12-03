@@ -158,6 +158,23 @@ class WorkerExecutionContext:
     job_execution_timeout_seconds: float = 30.0
     account_operation_lock_timeout_seconds: float = 5.0
 
+    @classmethod
+    def for_control_plane(cls, session_scope_factory, registry):
+        from functools import partial
+        from ..notify import publish_failed, publish_success
+        from .metrics import schedule_after_publish
+
+        return cls(
+            session_scope_factory=session_scope_factory, registry=registry,
+            schedule_after_publish=schedule_after_publish, notify_success=publish_success, notify_failed=publish_failed,
+            similarity_checker=partial(is_too_similar, session_scope_factory=session_scope_factory),
+            rate_limit_checker=check_rate_limit, account_lease_factory=AccountOperationLease,
+            receipt_writer=write_publish_receipt, receipt_reader=read_publish_receipt,
+            receipt_remover=remove_publish_receipt, receipt_data_dir=settings.data_dir,
+            report_exception=capture_exception, job_execution_timeout_seconds=settings.job_execution_timeout_seconds,
+            account_operation_lock_timeout_seconds=settings.account_operation_lock_timeout_seconds,
+        )
+
 
 def _execution_session_scope(context: WorkerExecutionContext | None):
     return context.session_scope_factory() if context is not None else session_scope()
@@ -262,20 +279,24 @@ def _sync_article_status(session, article_id: int) -> ArticleStatus | None:
     # SessionLocal has autoflush=False; flush the just-finished job before reading
     # sibling states, otherwise aggregation can observe its previous status.
     session.flush()
-    raw_statuses = session.scalars(
-        select(PublishJob.status)
+    rows = session.execute(
+        select(PublishJob.status, PublishJob.publisher_kind, PublishJob.raw_response)
         .where(PublishJob.article_id == article_id)
         # A failed job replaced by republish_job is historical evidence, not an
         # active fan-out branch.  Counting it would keep a successfully replaced
         # article DEAD forever.
         .where(PublishJob.superseded_by_job_id.is_(None))
     ).all()
-    statuses = [JobStatus(value) for value in raw_statuses]
+    statuses = [JobStatus(row.status) for row in rows]
     if not statuses:
         return article.status
 
     if all(status == JobStatus.SUCCESS for status in statuses):
-        article.status = ArticleStatus.PUBLISHED
+        wechat_review_pending = any(
+            row.publisher_kind == "wechat_mp_api" and (row.raw_response or {}).get("outcome") == "publish_pending"
+            for row in rows
+        )
+        article.status = ArticleStatus.PUBLISHING if wechat_review_pending else ArticleStatus.PUBLISHED
     elif any(status in NONTERMINAL_JOB_STATUSES for status in statuses):
         # A DEAD sibling does not make the article terminal while another fan-out
         # job is still runnable.  Operators should see that work remains active.
@@ -692,7 +713,15 @@ async def _execute_job_once(
             _finish_failed_attempt(s, job, error, retryable=False)
             return PublishResult(success=False, error=error)
 
-        # Claim is the point where an article leaves SCHEDULED.  Fan-out
+        # The target may have been reassigned since an older job was queued.
+        # Account reassignment takes this same lock and checks for RUNNING jobs.
+        account = s.get(Account, job.account_id, with_for_update=True, populate_existing=True)
+        if account is None or account.topic_id not in (None, article.topic_id):
+            error = "account 缺失" if account is None else "发布账号已归属其他项目"
+            _finish_failed_attempt(s, job, error, retryable=False)
+            return PublishResult(success=False, retryable=False, error=error)
+
+        # Claim is the point where an article leaves SCHEDULED. Fan-out
         # aggregation keeps it PUBLISHING until every sibling has succeeded.
         _sync_article_status(s, article.id)
 
@@ -715,8 +744,7 @@ async def _execute_job_once(
             return PublishResult(success=False, error=error)
 
         # 风控降权暂停期检查（health_monitor 写入 account.profile["paused_until"]）
-        account = s.get(Account, job.account_id)
-        if account is not None and is_paused(account):
+        if is_paused(account):
             until = get_paused_until(account)
             error = f"账号暂停中至 {until.isoformat() if until else 'unknown'}"
             if until is not None:
@@ -731,10 +759,6 @@ async def _execute_job_once(
         # entering a publisher. UNKNOWN remains allowed for newly-added
         # accounts; DEGRADED/BANNED/EXPIRED require an operator/health check to
         # restore the account before a new job is created or manually retried.
-        if account is None:
-            error = "account 缺失"
-            _finish_failed_attempt(s, job, error, retryable=False)
-            return PublishResult(success=False, retryable=False, error=error)
         account_health = AccountHealth(account.health)
         if account_health not in {AccountHealth.HEALTHY, AccountHealth.UNKNOWN}:
             error = f"账号健康状态 {account_health.value}，禁止发布"
@@ -1316,9 +1340,9 @@ def _materialized_exact_assets(content: PublishContent) -> Iterator[PublishConte
 
     Legacy jobs are returned unchanged. Exact jobs first match every path to the
     approved digest/size/suffix manifest, then securely open and hash the vault
-    inode. The already-open, rewound FD is copied into a new 0700 directory
-    below the configured vault so audited adapters retain their controlled-root
-    boundary. Each destination is created with O_EXCL and changed to 0400.
+    file. POSIX uses a private 0700 directory and 0400 files. Windows uses a
+    protected NTFS directory and read-sharing-only handles. Both keep the
+    execution copies under the configured vault until the adapter returns.
     """
 
     if not content.exact_approval:
@@ -1328,6 +1352,29 @@ def _materialized_exact_assets(content: PublishContent) -> Iterator[PublishConte
     manifest = _validated_exact_asset_manifest(content)
     if not manifest:
         yield content
+        return
+
+    if os.name == "nt":
+        from contextlib import ExitStack
+        from ..agent_contract.windows_media import execution_copies
+        stack = ExitStack()
+        try:
+            try:
+                copies = stack.enter_context(execution_copies(
+                    manifest, settings.agent_asset_vault_root, settings.agent_asset_max_bytes,
+                ))
+            except (AssetVaultError, OSError) as exc:
+                raise ExactAssetMaterializationError(EXACT_ASSET_MATERIALIZATION_ERROR) from exc
+            yield content.model_copy(update={
+                "images": [path for asset, path in copies if asset.asset_type == AssetType.IMAGE],
+                "videos": [path for asset, path in copies if asset.asset_type == AssetType.VIDEO],
+                "approved_assets": [],
+            })
+        finally:
+            try:
+                stack.close()
+            except OSError:
+                logger.exception("worker Windows exact asset execution directory cleanup failed")
         return
 
     temporary: tempfile.TemporaryDirectory[str] | None = None
@@ -1759,20 +1806,11 @@ def _build_verified_contract_content(
         if current_external_account_id != target.approved_external_account_id:
             raise ValueError("contract target external identity changed")
 
-    matching_approvals = [
-        approval
-        for approval in plan.approval_requests
-        if approval.status == "approved" and approval.plan_digest == plan.plan_digest
-    ]
-    if len(matching_approvals) != 1:
-        raise ValueError("contract approval is missing")
-    approval = matching_approvals[0]
-    if (
-        approval.decided_by_type != "human"
-        or approval.decided_at is None
-        or approval.decided_by in {approval.requested_by, plan.created_by}
-    ):
-        raise ValueError("contract approval is not independent")
+    from ..agent_contract.creator_publication import DIRECT_AUTHORITY, verify_delegation
+    if plan.created_by_type == DIRECT_AUTHORITY:
+        verify_delegation(session, plan, target, account)
+    else:
+        _verify_independent_approval(plan)
     content = publish_content_from_snapshot(snapshot)
     content.approved_publisher_kind = target.execution.renderer.publisher_kind
     content.approved_renderer_payload_digest = target.execution.payload_digest
@@ -1788,6 +1826,23 @@ def _build_verified_contract_content(
         for asset in snapshot.assets
     ]
     return content
+
+
+def _verify_independent_approval(plan):
+    matching_approvals = [
+        approval
+        for approval in plan.approval_requests
+        if approval.status == "approved" and approval.plan_digest == plan.plan_digest
+    ]
+    if len(matching_approvals) != 1:
+        raise ValueError("contract approval is missing")
+    approval = matching_approvals[0]
+    if (
+        approval.decided_by_type != "human"
+        or approval.decided_at is None
+        or approval.decided_by in {approval.requested_by, plan.created_by}
+    ):
+        raise ValueError("contract approval is not independent")
 
 
 def _pre_publish_check(
@@ -2093,6 +2148,10 @@ def republish_job(
 
     if old.status not in _REPUBLISHABLE_STATUSES:
         raise ValueError(f"can only republish FAILED/DEAD jobs, got {old.status}")
+    article = session.get(Article, old.article_id)
+    account = session.get(Account, old.account_id)
+    if article is None or account is None or account.topic_id not in (None, article.topic_id):
+        raise ValueError("原稿或账号缺失，或发布账号已归属其他项目，无法重发")
     prior_result = old.raw_response or {}
     needs_platform_check = bool(
         prior_result.get("outcome_uncertain")

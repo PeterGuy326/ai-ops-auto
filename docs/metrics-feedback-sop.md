@@ -5,6 +5,10 @@
 
 ## 当前数据链
 
+在「发布记录」中打开某条任务，展开「同账号复盘」，选择 1 小时、24 小时或 7 天观察窗口，再选择同项目、同账号、同平台的另一篇作品。两列分别展示作品 ID、稿件、四项指标、采集来源和时间。缺少回执或同窗采集记录时，页面会提示样本不足。
+
+核对两篇内容和指标后，点「加入本项目选题池」，可把续稿假设和两篇作品的比较依据保存为待选题。重复加入同一组作品、同一窗口会打开同一条记录。
+
 ```text
 Publisher result
    | optional initial_metadata
@@ -46,6 +50,14 @@ daily / weekly local Markdown report
 的定义并不一致；当前只做基础字段归一化，不提供可直接比较的跨平台 ROI/CPM 结论。
 
 ## 手动采集
+
+在发布记录展开某条任务，使用「录入创作者后台作品指标」填写同一作品 ID、实际查看时间、后台页面或导出记录依据。播放或阅读为必填，隐藏的赞、评论、分享可以留空，实际观察到的零可以直接填 0。视频号可从本人视频号助手取得这些数值。任务缺作品 ID 时先在「登记人工核对」保存公开状态和查到的 ID。
+
+创作者后台读数保留人工来源；同稿、同作品、同查看时刻重复提交会返回原记录。作品 ID 和已建任务相符、查看时刻位于所选观察窗口时可参加同账号复盘，优先选用原任务成功取得的平台快照。普通手动查询和隔日汇总单独列出。
+
+- 快手官方发布器读取 `photo/info`，账号需要 `user_video_info`。核对返回的 `photo_id` 和处理状态后，记录播放、点赞和评论，分享显示「未提供」。[快手查询视频](https://open.kuaishou.com/platformDocs/openAbility/contentManagement/searchForVideos.html)
+- YouTube 上传器使用官方 `videos.list` 按回执 ID 读取。账号的加密凭证可配置 `youtube_data_api_key` 查询公开作品，或配置已获授权的 `youtube_read_access_token` 查询允许查看的作品。作品隐藏的计数保持缺失。[YouTube 作品查询](https://developers.google.com/youtube/data/reference/rest/v3/videos/list)
+- 抖音官方发布器用 `open_id` 和原回执的 `item_id` 查询近 30 天作品。账号需获批 `data.external.item` 并获得用户授权；平台次日刷新，用「手动采集」查看最近汇总。精确窗口可登记本人后台现场读数。[抖音作品汇总](https://open.douyin.com/platform/resource/docs/openapi/data-open-service/video-data/get-basic-data/)
 
 对已有 `platform_post_id` 的成功 job，可用鉴权 API 显式采集：
 
@@ -106,5 +118,4 @@ ai-ops report weekly --week 2026-W33 --out-dir ./reports --no-notify
 
 - 为每个平台记录指标字段语义、最后验证日期和数据质量等级。
 - 增加覆盖率/缺失率，让报表区分“0”和“未知”。
-- 建立人工回填与来源标记，不让手填数据冒充自动采集。
 - 在证据充分后再做跨平台归一化和 Agent 绩效复盘契约。

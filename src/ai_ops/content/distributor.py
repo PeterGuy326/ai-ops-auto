@@ -223,6 +223,9 @@ def import_published_post(
     if acc is None:
         raise ValueError(f"账号 {account_id} 不存在")
 
+    if topic_id is not None and acc.topic_id is not None and topic_id != acc.topic_id:
+        raise ValueError("回填项目与账号归属不同")
+
     # 幂等去重：按 (account_id, platform_post_id|platform_url)
     if platform_post_id or platform_url:
         existing = session.execute(
@@ -237,7 +240,7 @@ def import_published_post(
             return existing
 
     art = Article(
-        topic_id=topic_id or _get_or_create_backfill_topic(session),
+        topic_id=topic_id or acc.topic_id or _get_or_create_backfill_topic(session),
         title=title,
         body=body,
         content_type=content_type,
@@ -284,12 +287,24 @@ def approve(session: Session, article_id: int) -> Article:
     art = session.get(Article, article_id)
     if art is None:
         raise ValueError(f"素材 {article_id} 不存在")
+    from .manager import is_personal_edition
+    if is_personal_edition(session, article_id):
+        raise ValueError("平台稿需通过绑定账号和时间的发布计划审批")
     if art.status != ArticleStatus.DRAFT:
         raise ValueError(f"只有 DRAFT(待审) 可审核通过，当前 {art.status}")
     if isinstance((art.extra or {}).get("_tech_news"), dict):
+        from ..core.models import ArticleEditorial, ProjectWritingProfile
         from ..news.editorial_line import current
+        from .project_writing import has_review_rules, review_version, writing_context
 
-        verdict = current(art)
+        rules = writing_context(session, art.topic_id)
+        if session.get(ProjectWritingProfile, art.topic_id) is not None and has_review_rules(rules):
+            history = session.get(ArticleEditorial, art.id)
+            verdict = (history.record if history else {}).get("writing_review")
+            if verdict and verdict.get("version") != review_version(art, rules):
+                verdict = None
+        else:
+            verdict = current(art)
         if verdict is None:
             raise ValueError("这篇稿还没按内容路线审核，先在「内容路线」页点一次审查")
         if not verdict.get("conforms"):
@@ -317,6 +332,9 @@ def distribute(
     - 分发后素材转 SCHEDULED；真发布由 worker 消费（不在此直发，保留风控闭环）。
     """
     art = session.get(Article, article_id)
+    from .manager import is_personal_edition
+    if is_personal_edition(session, article_id):
+        raise ValueError("平台稿需使用已批准的发布计划排程")
     if art is None:
         raise ValueError(f"素材 {article_id} 不存在")
     if require_ready and art.status != ArticleStatus.READY:
@@ -347,6 +365,7 @@ def distribute(
         update(Article)
         .where(
             Article.id == art.id,
+            Article.topic_id == art.topic_id,
             Article.status == current_status,
         )
         .values(status=ArticleStatus.SCHEDULED, updated_at=datetime.utcnow())
@@ -390,10 +409,12 @@ def _resolve_accounts(
     }
     if account_ids:
         rows = (
-            session.execute(select(Account).where(Account.id.in_(list(account_ids))))
+            session.execute(select(Account).where(Account.id.in_(list(account_ids))).order_by(Account.id).with_for_update())
             .scalars()
             .all()
         )
+        if set(account_ids) != {row.id for row in rows} or any(row.topic_id not in (None, art.topic_id) for row in rows):
+            raise ValueError("目标账号不存在或属于其他项目")
         blocked = [row for row in rows if AccountHealth(row.health) not in runnable_health]
         if blocked:
             details = ", ".join(f"{row.id}:{AccountHealth(row.health).value}" for row in blocked)
@@ -409,7 +430,10 @@ def _resolve_accounts(
         session.execute(
             select(Account)
             .where(Account.platform.in_([p.value for p in platforms]))
+            .where((Account.topic_id == art.topic_id) | Account.topic_id.is_(None))
             .where(Account.health.in_([health.value for health in runnable_health]))
+            .order_by(Account.id)
+            .with_for_update()
         )
         .scalars()
         .all()

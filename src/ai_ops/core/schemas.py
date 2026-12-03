@@ -118,9 +118,11 @@ class ArticleOut(ArticleIn):
     updated_at: datetime
     assets: list[AssetRef] = Field(default_factory=list)
     publication_links: list[dict[str, str]] = Field(default_factory=list)
+    publication_states: list[str] = Field(default_factory=list)
 
 
 class AccountIn(BaseModel):
+    platform_identifier: Optional[str] = Field(default=None, max_length=128)
     platform: Platform
     nickname: str
     profile: dict = Field(default_factory=dict)
@@ -247,6 +249,8 @@ class PublishContent(BaseModel):
     # snapshot and renderer projection. The worker then selects only the bound
     # Publisher and recomputes this projection before any external write.
     exact_approval: bool = Field(default=False, exclude=True, repr=False)
+    # Parallel to images, stable across worker materialization of temporary files.
+    approved_image_refs: list[str] = Field(default_factory=list, exclude=True, repr=False)
     approved_publisher_kind: Optional[str] = Field(default=None, exclude=True, repr=False)
     approved_renderer_payload_digest: Optional[str] = Field(
         default=None,
@@ -441,6 +445,10 @@ class PodcastArtifact(BaseModel):
 
 
 class JobOut(BaseModel):
+    title: str = ""
+    visibility: str = "unconfirmed"
+    needs_review: bool = False
+    backfill: bool = False
     id: int
     article_id: int
     topic_id: Optional[int] = None

@@ -40,7 +40,20 @@ def _get(endpoint):
         raise GitHubError("GitHub 返回的数据无法读取") from exc
 
 
-def snapshot():
+def snapshot(topic_id=None):
+    if topic_id is not None:
+        from . import project_news
+        with project_news.ledger(topic_id) as db:
+            binding = project_news.setting(db, "binding")
+            configured = db.execute("SELECT 1 FROM project_settings WHERE name='binding'").fetchone()
+        path = project_news.directory(topic_id) / "github" / "account.json"
+        if configured:
+            data = workflow.load(path) if path.is_file() else None
+            if data and data["topic_id"] == topic_id and data.get("repository") == binding["repository"]:
+                return data
+            return None
+        legacy = snapshot()
+        return legacy if legacy and legacy.get("topic_id") == topic_id else None
     path = workflow.root() / "github" / "account.json"
     return workflow.load(path) if path.is_file() else None
 
@@ -52,13 +65,33 @@ def _optional(endpoint):
         return None, str(exc)
 
 
-def sync(repository=None):
+def sync(repository=None, *, topic_id=None, expected_legacy_topic=None):
     directory = workflow.root() / "github"
+    if topic_id is not None:
+        from . import project_news
+        directory = project_news.directory(topic_id) / "github"
+        with project_news.ledger(topic_id) as db:
+            repository = project_news.setting(db, "binding")["repository"]
+            configured = db.execute("SELECT 1 FROM project_settings WHERE name='binding'").fetchone()
+        if not repository:
+            if not configured and (snapshot() or {}).get("topic_id") == topic_id:
+                return sync(expected_legacy_topic=topic_id)
+            raise GitHubError("请先在本项目的选题工作台绑定 GitHub 仓库")
     with workflow.exclusive(directory):
-        previous = snapshot()
-        linked_team = team.read_team()
-        if not linked_team:
-            raise GitHubError("请先连接 Orca 工作群与平台专题")
+        previous = snapshot(topic_id) if topic_id is not None else snapshot()
+        owner = None
+        if topic_id is None:
+            linked_team = team.read_team()
+            if not linked_team:
+                raise GitHubError("请先连接 Orca 工作群与平台专题")
+            bound_id = linked_team["topic_id"]
+            if expected_legacy_topic is not None and (
+                bound_id != expected_legacy_topic or (previous or {}).get("topic_id") != expected_legacy_topic
+            ):
+                raise GitHubError("当前项目没有已认领的旧 GitHub 绑定")
+        else:
+            bound_id = topic_id
+            owner, repository = repository.split("/")
         if not previous and not repository:
             raise GitHubError("请先在本机以 news sync-github --repository 仓库名 绑定主项目")
         name = repository or previous["repo"]["name"]
@@ -68,17 +101,18 @@ def sync(repository=None):
         login = user["login"]
         if previous and previous["user_id"] != user["id"]:
             raise GitHubError("当前 gh 登录与已绑定的 GitHub 账号不同")
-        repo = _get(f"repos/{login}/{name}")
-        if repo["owner"]["id"] != user["id"] or repo["private"]:
+        full_name = f"{owner or login}/{name}"
+        repo = _get(f"repos/{full_name}")
+        if topic_id is None and (repo["owner"]["id"] != user["id"] or repo["private"]):
             raise GitHubError("主项目需要是该账号拥有的公开仓库")
-        if previous and not repository and previous["repo"]["id"] != repo["id"]:
+        if previous and (topic_id is not None or not repository) and previous["repo"]["id"] != repo["id"]:
             raise GitHubError("同名仓库的 ID 已变化，请重新核对绑定")
         paths = {
-            "views": f"repos/{login}/{name}/traffic/views",
-            "clones": f"repos/{login}/{name}/traffic/clones",
+            "views": f"repos/{full_name}/traffic/views",
+            "clones": f"repos/{full_name}/traffic/clones",
             "pages": f"repos/{login}/{login}.github.io/pages",
             "profile_files": f"repos/{login}/{login}/contents",
-            "open_work": f"repos/{login}/{name}/issues?state=open&sort=updated&direction=desc&per_page=5",
+            "open_work": f"repos/{full_name}/issues?state=open&sort=updated&direction=desc&per_page=5",
         }
         with ThreadPoolExecutor(max_workers=len(paths)) as pool:
             values = dict(zip(paths, pool.map(_optional, paths.values()), strict=True))
@@ -90,7 +124,8 @@ def sync(repository=None):
             for offset in range(7, 0, -1)
         ]
         data = {
-            "topic_id": linked_team["topic_id"],
+            "topic_id": bound_id,
+            "repository": full_name,
             "user_id": user["id"],
             "login": login,
             "profile_url": user["html_url"],
@@ -134,10 +169,10 @@ def sync(repository=None):
                 else None
             )
         with session_scope() as session:
-            topic = session.get(Topic, linked_team["topic_id"])
+            topic = session.get(Topic, bound_id)
             if not topic:
                 raise GitHubError("绑定的本机专题不存在")
-            if pages.get("html_url") and "github_pages" not in (topic.target_platforms or []):
+            if topic_id is None and pages.get("html_url") and "github_pages" not in (topic.target_platforms or []):
                 topic.target_platforms = [*(topic.target_platforms or []), "github_pages"]
         workflow.save(directory / "account.json", data)
         return data

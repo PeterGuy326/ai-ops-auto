@@ -29,7 +29,7 @@ def snapshot(days: int = 7):
         feeds = [
             dict(r)
             for r in db.execute(
-                "SELECT name,enabled,last_check,last_error FROM feeds ORDER BY name"
+                "SELECT name,url,enabled,last_check,last_error FROM feeds ORDER BY name"
             )
         ]
         rows = db.execute(
@@ -115,6 +115,7 @@ def snapshot(days: int = 7):
         else None,
         "bound_chat": binding.get("chat"),
         "notification_bot": binding.get("bot"),
+        "default_project": workflow.default_project(),
         "accounts": dict(account_health),
         "performance": results,
     }

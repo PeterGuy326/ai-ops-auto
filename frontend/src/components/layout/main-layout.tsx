@@ -1,85 +1,44 @@
-import { Link, Outlet, useLocation, useMatch } from "react-router-dom"
+import { useEffect, useState } from "react"
+import { Link, Outlet, useLocation } from "react-router-dom"
+import { Menu, Search } from "lucide-react"
+import { useQuery } from "@tanstack/react-query"
 import { AppSidebar } from "./app-sidebar"
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-} from "@/components/ui/sidebar"
-import { Separator } from "@/components/ui/separator"
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-} from "@/components/ui/breadcrumb"
-import { TopicSwitcher } from "@/components/topics/topic-switcher"
+import { articleStatus, platformNames } from "@/lib/article-labels"
+import { api } from "@/lib/api"
+import { useTopicFilter } from "@/hooks/use-topic-filter"
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
+import { Input } from "@/components/ui/input"
+import { QueryError } from "@/components/query-error"
 
-const TITLES: Record<string, string> = {
-  "/news": "科技热点",
-  "/line": "内容路线",
-  "/team": "AI 商业本体论",
-  "/dashboard": "总览",
-  "/topics": "专题",
-  "/articles": "文章",
-  "/accounts": "账号",
-  "/jobs": "任务",
-}
-
+const names: Record<string,string> = {accounts:"账号管理", articles:"内容库", calendar:"发布日历", reviews:"发布审核", jobs:"发布记录", settings:"项目设置", tools:"运营工具"}
 export function MainLayout() {
   const { pathname, search } = useLocation()
-  const articleDetail = useMatch("/articles/:id")
-  const topicDetail = useMatch("/topics/:id")
-  const section = "/" + (pathname.split("/")[1] ?? "")
-  // 详情页面包屑回到来源列表，并带上 ?topic= 等筛选条件
-  const back = `/articles${search}`
-
-  return (
-    <SidebarProvider>
-      <AppSidebar />
-      <SidebarInset>
-        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-          <SidebarTrigger className="-ml-1" />
-          <Separator orientation="vertical" className="mr-2 h-4" />
-          <Breadcrumb>
-            <BreadcrumbList>
-              {articleDetail ? (
-                <>
-                  <BreadcrumbItem>
-                    <BreadcrumbLink asChild>
-                      <Link to={back}>文章库</Link>
-                    </BreadcrumbLink>
-                  </BreadcrumbItem>
-                  <BreadcrumbItem>
-                    <BreadcrumbPage>稿件详情</BreadcrumbPage>
-                  </BreadcrumbItem>
-                </>
-              ) : topicDetail ? (
-                <>
-                  <BreadcrumbItem>
-                    <BreadcrumbLink asChild>
-                      <Link to="/topics">专题</Link>
-                    </BreadcrumbLink>
-                  </BreadcrumbItem>
-                  <BreadcrumbItem>
-                    <BreadcrumbPage>专题详情</BreadcrumbPage>
-                  </BreadcrumbItem>
-                </>
-              ) : (
-                <BreadcrumbItem>
-                  <BreadcrumbPage>{TITLES[section] ?? "ai-ops-auto"}</BreadcrumbPage>
-                </BreadcrumbItem>
-              )}
-            </BreadcrumbList>
-          </Breadcrumb>
-          <div className="ml-auto">
-            <TopicSwitcher />
-          </div>
-        </header>
-        <main className="flex-1 p-6">
-          <Outlet />
-        </main>
-      </SidebarInset>
-    </SidebarProvider>
-  )
+  const { topicId } = useTopicFilter()
+  const topics = useQuery({ queryKey:["topics"], queryFn:api.topics })
+  const project = topics.data?.find(t=>t.id===topicId)
+  const [drawer, setDrawer] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [term, setTerm] = useState("")
+  const articles = useQuery({queryKey:["articles",{topic_id:topicId}],queryFn:()=>api.articles(topicId),enabled:open})
+  useEffect(()=>{
+    function shortcut(e:KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="k") {e.preventDefault();setOpen(v=>!v)}
+    }
+    window.addEventListener("keydown",shortcut)
+    return ()=>window.removeEventListener("keydown",shortcut)
+  },[])
+  const results = (articles.data ?? []).filter(a=>a.title.toLowerCase().includes(term.trim().toLowerCase()))
+  const page = pathname.startsWith("/articles/") ? new URLSearchParams(search).has("review") ? "发布审核" : "稿件详情" : names[pathname.slice(1)]
+  return <div className="studio shell"><aside className="sidebar"><AppSidebar topics={topics.data ?? []} project={project}/></aside>
+    <div className="workspace"><header className="topbar"><div className="crumb">
+      <Sheet open={drawer} onOpenChange={setDrawer}><SheetTrigger asChild><button id="mobile-menu" className="icon-button" aria-label="打开导航"><Menu/></button></SheetTrigger>
+        <SheetContent aria-describedby={undefined} side="left" className="studio mobile-drawer"><SheetTitle className="sr-only">项目导航</SheetTitle><AppSidebar topics={topics.data ?? []} project={project} close={()=>setDrawer(false)}/></SheetContent></Sheet>
+      <span className="crumb-root">创作项目</span><span className="slash">/</span><strong id="crumb-project">{project?.name ?? "全部项目"}</strong>
+      {page && <span id="crumb-page"> / {page}</span>}</div>
+      <Dialog open={open} onOpenChange={next=>{setOpen(next);if(!next)setTerm("")}}><DialogTrigger asChild><button className="search-open" aria-label="搜索稿件"><Search/><span>搜索稿件</span><kbd>Ctrl K</kbd></button></DialogTrigger>
+        <DialogContent className="studio-dialog" aria-describedby={undefined}><DialogTitle>搜索稿件</DialogTitle><Input autoFocus aria-label="稿件标题关键词" placeholder="输入稿件标题" value={term} onChange={e=>setTerm(e.target.value)}/>
+          <QueryError error={articles.error}/><div className="max-h-80 overflow-auto">{articles.isPending ? "正在载入…" : results.length ? results.map(a=><Link key={a.id} className="result" to={"/articles/"+a.id+"?topic="+a.topic_id} onClick={()=>{setOpen(false);setTerm("")}}><span>{a.title}<small>{a.target_platforms.map(k=>platformNames[k] ?? k).join("、") || "母稿"} · {articleStatus(a)}</small></span></Link>) : "没有匹配的稿件"}</div>
+        </DialogContent></Dialog>
+    </header><main className="studio-main"><div key={pathname+search}><Outlet/></div></main></div></div>
 }

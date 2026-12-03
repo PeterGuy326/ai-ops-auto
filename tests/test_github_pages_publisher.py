@@ -614,6 +614,45 @@ async def test_live_publish_uses_fixed_argv_exact_add_and_verified_commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("base_path", ["", "/project"])
+async def test_attached_image_url_uses_the_pages_site_path(
+    blog_repo: Path, monkeypatch: pytest.MonkeyPatch, base_path: str
+) -> None:
+    monkeypatch.setattr(settings, "github_pages_dry_run", False)
+    monkeypatch.setattr(settings, "github_pages_base_url", f"https://owner.github.io{base_path}/")
+    image = settings.github_pages_asset_root / "cover image.png"
+    _write_image(image, image_format="PNG")
+
+    result = await FakeCommandPublisher().publish(
+        0, {}, _content(title="Photo", images=[str(image)])
+    )
+
+    assert result.success, result.error
+    article = (blog_repo / "source/_posts/photo.md").read_text(encoding="utf-8")
+    assert f"![image]({base_path}/img/photo/cover%20image.png)" in article
+    assert (blog_repo / "source/img/photo/cover image.png").read_bytes() == image.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_crlf_markdown_passes_real_git_commit_verification(real_blog_repo: Path) -> None:
+    _git(real_blog_repo, "config", "core.autocrlf", "true")
+
+    class OfflinePublisher(LocalGitFailurePublisher):
+        async def _run_argv(self, argv, *, cwd, timeout_seconds):
+            if "push" in argv:
+                return _CommandResult(started=True, returncode=0)
+            return await super()._run_argv(argv, cwd=cwd, timeout_seconds=timeout_seconds)
+
+    result = await OfflinePublisher(fail_at="").publish(
+        0, {}, _content(title="Windows draft", body="First line\r\n\r\nSecond line")
+    )
+
+    assert result.success, result.error
+    article = (real_blog_repo / "source/_posts/windows-draft.md").read_bytes()
+    assert b"First line\n\nSecond line" in article
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fail_at", ["build", "add", "commit"])
 async def test_precommit_failures_restore_exact_preflight_state(
     real_blog_repo: Path,
@@ -755,6 +794,7 @@ async def test_rollback_restores_existing_file_content_mode_and_index(
     existing.parent.mkdir(parents=True)
     existing.write_bytes(b"original\n")
     existing.chmod(0o640)
+    original_mode = existing.stat().st_mode
     _git(real_blog_repo, "add", "source/_posts/existing.md")
     _git(real_blog_repo, "commit", "--quiet", "-m", "existing")
     baseline_head = _git(real_blog_repo, "rev-parse", "HEAD").strip()
@@ -781,7 +821,7 @@ async def test_rollback_restores_existing_file_content_mode_and_index(
 
     assert rollback.success is True
     assert existing.read_bytes() == b"original\n"
-    assert existing.stat().st_mode & 0o777 == 0o640
+    assert existing.stat().st_mode == original_mode
     assert _git(real_blog_repo, "status", "--porcelain=v1", "--untracked-files=all") == ""
 
 
@@ -1543,6 +1583,21 @@ async def test_cancelled_push_is_outcome_uncertain(
 
 
 def _process_exists(pid: int) -> bool:
+    if os.name == "nt":
+        import pywintypes
+        import win32api
+        import win32con
+        import win32event
+        try:
+            handle = win32api.OpenProcess(win32con.SYNCHRONIZE, False, pid)
+        except pywintypes.error as exc:
+            if exc.winerror == 87:
+                return False
+            raise
+        try:
+            return win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_TIMEOUT
+        finally:
+            handle.Close()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1820,7 +1875,7 @@ async def test_gh_verifier_executes_a_private_copy_bound_to_the_digest(
     assert remote_url == "git@github.com:owner/site.git"
     assert verifier is not None
     staged = Path(verifier.config.binary)
-    assert staged.name == "gh"
+    assert staged.name == ("gh.exe" if os.name == "nt" else "gh")
     assert staged != installed
     assert staged.read_bytes() == approved_bytes
     assert staged.stat().st_mode & 0o222 == 0

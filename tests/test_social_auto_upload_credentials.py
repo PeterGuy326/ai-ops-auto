@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -233,6 +234,7 @@ def test_reference_marker_never_overwrites_existing_upstream_cookie(
 
 
 def test_real_credential_sync_uses_current_sau_layout(
+    assert_private_file,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -245,8 +247,9 @@ def test_real_credential_sync_uses_current_sau_layout(
 
     cookie_path = tmp_path / "cookies" / "douyin_acc_61.json"
     assert json.loads(cookie_path.read_text(encoding="utf-8")) == credential
-    assert cookie_path.stat().st_mode & 0o777 == 0o600
-    assert cookie_path.parent.stat().st_mode & 0o777 == 0o700
+    assert_private_file(cookie_path)
+    if os.name == "posix":
+        assert cookie_path.parent.stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.asyncio

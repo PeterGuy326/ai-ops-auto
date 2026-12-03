@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -169,6 +170,10 @@ class _ExactAssetReader(PublisherBase):
 
     async def publish(self, account_id, credential, content):
         path = Path(content.images[0])
+        if os.name == "nt":
+            with pytest.raises(PermissionError):
+                with path.open("r+b"):
+                    pass
         type(self).observed = {
             "path": path,
             "payload": path.read_bytes(),
@@ -464,12 +469,20 @@ def test_exact_asset_is_private_read_only_and_removed_after_publisher(
     assert execution_path.is_relative_to(vault_root.resolve())
     assert execution_path.suffix == ".jpg"
     assert _ExactAssetReader.observed["payload"] == payload
-    assert _ExactAssetReader.observed["file_mode"] == 0o400
-    assert _ExactAssetReader.observed["directory_mode"] == 0o700
+    if os.name == "posix":
+        assert _ExactAssetReader.observed["file_mode"] == 0o400
+        assert _ExactAssetReader.observed["directory_mode"] == 0o700
     assert _ExactAssetReader.observed["approved_assets"] == []
     assert not execution_path.exists()
     assert not execution_path.parent.exists()
     assert asset.vault_path.read_bytes() == payload
+
+
+def _execution_copy_hook():
+    if os.name == "nt":
+        from ai_ops.agent_contract import windows_media
+        return windows_media, "_write_file"
+    return worker_mod, "_copy_verified_asset_to_execution_file"
 
 
 def test_exact_asset_materialization_keeps_the_event_loop_responsive(
@@ -488,7 +501,8 @@ def test_exact_asset_materialization_keeps_the_event_loop_responsive(
     )
     monkeypatch.setattr(worker_mod.settings, "agent_asset_vault_root", vault_root)
     monkeypatch.setattr(worker_mod.settings, "agent_asset_max_bytes", 1024)
-    real_copy = worker_mod._copy_verified_asset_to_execution_file
+    module, hook = _execution_copy_hook()
+    real_copy = getattr(module, hook)
     copy_started = threading.Event()
     release_copy = threading.Event()
 
@@ -499,9 +513,7 @@ def test_exact_asset_materialization_keeps_the_event_loop_responsive(
         return real_copy(*args, **kwargs)
 
     monkeypatch.setattr(
-        worker_mod,
-        "_copy_verified_asset_to_execution_file",
-        blocking_copy,
+        module, hook, blocking_copy,
     )
     registry = PublisherRegistry()
     registry.register(Platform.XIAOHONGSHU, _ExactAssetReader)
@@ -581,7 +593,8 @@ def test_cancellation_during_exact_materialization_waits_for_cleanup(
     )
     monkeypatch.setattr(worker_mod.settings, "agent_asset_vault_root", vault_root)
     monkeypatch.setattr(worker_mod.settings, "agent_asset_max_bytes", 1024)
-    real_copy = worker_mod._copy_verified_asset_to_execution_file
+    module, hook = _execution_copy_hook()
+    real_copy = getattr(module, hook)
     copy_started = threading.Event()
     release_copy = threading.Event()
     _ExactAssetReader.observed = {}
@@ -593,9 +606,7 @@ def test_cancellation_during_exact_materialization_waits_for_cleanup(
         return real_copy(*args, **kwargs)
 
     monkeypatch.setattr(
-        worker_mod,
-        "_copy_verified_asset_to_execution_file",
-        blocking_copy,
+        module, hook, blocking_copy,
     )
     registry = PublisherRegistry()
     registry.register(Platform.XIAOHONGSHU, _ExactAssetReader)
@@ -611,8 +622,9 @@ def test_cancellation_during_exact_materialization_waits_for_cleanup(
                 receipt_writer=lambda **_: None,
             )
         )
-        while not copy_started.is_set():
-            await asyncio.sleep(0.001)
+        async with asyncio.timeout(5):
+            while not copy_started.is_set():
+                await asyncio.sleep(0.001)
         task.cancel()
         await asyncio.sleep(0)
         assert not task.done()
@@ -670,9 +682,35 @@ def test_exact_asset_materialization_reads_each_source_once(
             source_bytes_read += len(chunk)
         return chunk
 
-    monkeypatch.setattr(worker_mod, "copy_verified_vaulted_asset", count_copy)
-    monkeypatch.setattr(asset_vault_mod, "_open_vaulted_asset_fd", track_source_fd)
-    monkeypatch.setattr(asset_vault_mod.os, "read", count_source_bytes)
+    if os.name == "nt":
+        from ai_ops.agent_contract import windows_media
+        real_open_record = windows_media._open_record
+
+        class CountingReader:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def read(self, length):
+                nonlocal source_bytes_read
+                chunk = self.stream.read(length)
+                source_bytes_read += len(chunk)
+                return chunk
+
+            def close(self):
+                self.stream.close()
+
+        def counted_open(*args, **kwargs):
+            nonlocal copy_calls
+            from dataclasses import replace
+            opened = real_open_record(*args, **kwargs)
+            copy_calls += 1
+            return replace(opened, handle=CountingReader(opened.handle))
+
+        monkeypatch.setattr(windows_media, "_open_record", counted_open)
+    else:
+        monkeypatch.setattr(worker_mod, "copy_verified_vaulted_asset", count_copy)
+        monkeypatch.setattr(asset_vault_mod, "_open_vaulted_asset_fd", track_source_fd)
+        monkeypatch.setattr(asset_vault_mod.os, "read", count_source_bytes)
     _ExactAssetReader.observed = {}
     registry = PublisherRegistry()
     registry.register(Platform.XIAOHONGSHU, _ExactAssetReader)
@@ -755,21 +793,21 @@ def test_exact_asset_execution_copy_is_removed_when_publisher_is_cancelled(
     )
     monkeypatch.setattr(worker_mod.settings, "agent_asset_vault_root", vault_root)
     monkeypatch.setattr(worker_mod.settings, "agent_asset_max_bytes", 1024)
-    real_cleanup = worker_mod._cleanup_exact_asset_temporary_directory
+    materialize = worker_mod._materialized_exact_assets
     cleanup_started = threading.Event()
     release_cleanup = threading.Event()
 
-    def blocking_cleanup(temporary):
-        cleanup_started.set()
-        if not release_cleanup.wait(timeout=1):
-            raise AssertionError("test did not release exact asset cleanup")
-        real_cleanup(temporary)
+    @contextmanager
+    def blocking_cleanup(content):
+        with materialize(content) as execution:
+            try:
+                yield execution
+            finally:
+                cleanup_started.set()
+                if not release_cleanup.wait(timeout=3):
+                    raise AssertionError("test did not release exact asset cleanup")
 
-    monkeypatch.setattr(
-        worker_mod,
-        "_cleanup_exact_asset_temporary_directory",
-        blocking_cleanup,
-    )
+    monkeypatch.setattr(worker_mod, "_materialized_exact_assets", blocking_cleanup)
     registry = PublisherRegistry()
     registry.register(Platform.XIAOHONGSHU, _ExactBlockingAssetReader)
 
@@ -785,13 +823,14 @@ def test_exact_asset_execution_copy_is_removed_when_publisher_is_cancelled(
                 receipt_writer=lambda **_: None,
             )
         )
-        await _ExactBlockingAssetReader.entered.wait()
+        await asyncio.wait_for(_ExactBlockingAssetReader.entered.wait(), timeout=5)
         execution_path = _ExactBlockingAssetReader.observed["path"]
         assert isinstance(execution_path, Path)
         assert execution_path.exists()
         task.cancel()
-        while not cleanup_started.is_set():
-            await asyncio.sleep(0.001)
+        async with asyncio.timeout(5):
+            while not cleanup_started.is_set():
+                await asyncio.sleep(0.001)
         # A second cancellation must not detach the still-running cleanup
         # thread and return while approved execution copies remain on disk.
         task.cancel()

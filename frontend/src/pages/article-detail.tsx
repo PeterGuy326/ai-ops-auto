@@ -1,7 +1,7 @@
 // 稿件详情：首屏 = 标题区（左）+ 封面（右）；正文做阅读排版；操作收进标题区，不散落在各卡片里。
 
 import { Fragment, useEffect, useState, type FormEvent } from "react"
-import { Link, useLocation, useParams } from "react-router-dom"
+import { Link, Navigate, useLocation, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Check, Copy, Download, ExternalLink, FilePenLine, ImageOff, Maximize2, Newspaper, X } from "lucide-react"
 import ReactMarkdown from "react-markdown"
@@ -20,6 +20,8 @@ import { Textarea } from "@/components/ui/textarea"
 import { creatorChannel } from "@/lib/creator-channels"
 import { QueryError } from "@/components/query-error"
 import { PlatformWorkLinks } from "@/components/platform-work-links"
+import { StudioEditor } from "@/components/studio-editor"
+import { ManuscriptWorkbench } from "@/components/manuscript-workbench"
 
 const isLocalDraft = (article: Article) => article.status === "draft" && !article.extra?.platform_archive
 // 封面和正文内嵌图不进素材区：封面在首屏，内嵌图在正文里，同一张图只出现一次。
@@ -54,6 +56,8 @@ function DraftEditor({ article, finish }: { article: Article; finish: (saved: bo
     onSuccess: saved => {
       client.setQueryData(["article", article.id], saved)
       void client.invalidateQueries({ queryKey: ["articles"] })
+      void client.invalidateQueries({ queryKey: ["editorial", article.id] })
+      void client.invalidateQueries({ queryKey: ["edition-approvals", article.id] })
       finish(true)
     },
   })
@@ -63,7 +67,7 @@ function DraftEditor({ article, finish }: { article: Article; finish: (saved: bo
   }
   return <form className="space-y-3" onSubmit={submit}>
     <Label htmlFor="draft-title">标题</Label>
-    <Input id="draftTitle" maxLength={256} required value={title} onChange={e => setTitle(e.target.value)}/>
+    <Input id="draft-title" maxLength={256} required value={title} onChange={e => setTitle(e.target.value)}/>
     <Label htmlFor="draft-body">正文</Label>
     <Textarea id="draft-body" className="min-h-[60vh] font-mono text-sm leading-7" value={body} onChange={e => setBody(e.target.value)}/>
     <QueryError error={save.error}/>
@@ -164,7 +168,7 @@ function Detail({ article }: { article: Article }) {
   const [copied, copy] = useCopy()
   const channel = creatorChannel(article.target_platforms[0])
   const review = article.extra?.editorial_review
-  const lineQ = useQuery({ queryKey: ["editorial-line"], queryFn: api.editorialLine, staleTime: 0 })
+  const lineQ = useQuery({ queryKey: ["editorial-line"], queryFn: api.editorialLine, enabled: !!review, staleTime: 0 })
   const reviewStale = Boolean(review && lineQ.data && review.line_hash !== lineQ.data.line_hash)
   const archive = article.extra?.platform_archive
   const source = article.extra?._tech_news?.source_url
@@ -176,7 +180,8 @@ function Detail({ article }: { article: Article }) {
   const archiveText = archive?.summary
   const hasBody = Boolean(article.body) || Boolean(archiveText)
   const downloadable = article.assets.length > 0 || Boolean(article.body)
-  const bodyTitle = editing ? "编辑草稿" : article.content_type === "video" ? "口播稿" : archive ? "摘要" : "正文"
+  const renderedVideo = article.assets.some(asset => asset.asset_type === "video" && asset.meta?.role === "render")
+  const bodyTitle = editing ? "编辑草稿" : renderedVideo ? "作品简介" : article.content_type === "video" ? "口播稿" : archive ? "摘要" : "正文"
   const meta = [
     archive ? null : typeNames[article.content_type] ?? article.content_type,
     formatDate(date),
@@ -222,6 +227,7 @@ function Detail({ article }: { article: Article }) {
       {article.body && <Button variant="outline" onClick={() => void copy(article.body)}>{copied ? <Check/> : <Copy/>}{copied ? "已复制" : "复制正文"}</Button>}
     </div>
     <PlatformWorkLinks article={article} variant="actions"/>
+    {!editing && <ManuscriptWorkbench article={article} showMediaDownload={false}/>}
 
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
       {(editing || hasBody) && <Card>
@@ -288,7 +294,16 @@ export default function ArticleDetail() {
   const id = Number(useParams().id)
   const { search } = useLocation()
   const result = useQuery({ queryKey: ["article", id], queryFn: () => api.article(id), retry: false })
-  const back = `/articles${search}`
+  const params = new URLSearchParams(search)
+  if (result.data && params.get("topic") !== String(result.data.topic_id)) {
+    params.set("topic", String(result.data.topic_id))
+    return <Navigate replace to={"/articles/"+id+"?"+params.toString()}/>
+  }
+  if (result.data && params.has("review")) return <Navigate replace to={"/reviews?"+params.toString()}/>
+  if (result.data && isLocalDraft(result.data) && ["image_text","long_article"].includes(result.data.content_type) && params.get("view")!=="detail"){
+    return <StudioEditor key={id} article={result.data}/>
+  }
+  const back = "/articles"+(result.data ? "?topic="+result.data.topic_id : search)
   return <section className="mx-auto max-w-6xl space-y-6">
     <Link className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground" to={back}>
       <ArrowLeft className="size-4"/>返回文章库

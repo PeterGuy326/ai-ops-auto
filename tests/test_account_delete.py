@@ -1,9 +1,10 @@
-"""Account deletion preserves historical PublishJob ownership."""
+"""Account deletion preserves publication history and publisher login identities."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ from ai_ops.api.main import app, get_session
 from ai_ops.config import settings
 from ai_ops.core.db import enable_sqlite_foreign_keys
 from ai_ops.core.enums import AccountHealth, ContentType, JobStatus, Platform
-from ai_ops.core.models import Account, Article, Base, PublishJob, Topic
+from ai_ops.core.models import Account, Article, Base, EditionExport, PublishJob, TikTokInboxTransfer, Topic
 
 
 _LEGACY_API_KEY = "legacy-account-delete-test-key-0001"
@@ -203,6 +204,40 @@ def test_authenticated_delete_without_jobs_remains_200(authenticated_legacy_api)
             session.scalar(select(PublishJob.id).where(PublishJob.account_id == fixture.account_id))
             is None
         )
+    headers = {"X-API-Key": _LEGACY_API_KEY}
+    assert client.delete(f"/accounts/{fixture.account_id}", headers=headers).status_code == 404
+    replacement = client.post(
+        "/accounts", headers=headers, json={"platform": "zhihu", "nickname": "replacement"},
+    )
+    assert replacement.status_code == 200
+    assert replacement.json()["id"] > fixture.account_id
+
+
+@pytest.mark.parametrize(("record_type", "fields"), [
+    (EditionExport, {"title": "export", "version": datetime(2026, 1, 1)}),
+    (TikTokInboxTransfer, {"sha256": "a" * 64, "state": "sent"}),
+])
+def test_account_with_delivery_history_remains_accessible(authenticated_legacy_api, record_type, fields):
+    client, testing_session = authenticated_legacy_api
+    with testing_session.begin() as session:
+        fixture = _create_account_and_optional_job(session, job_status=None)
+        article = Article(
+            topic_id=session.scalar(select(Topic.id)), title="稿件", body="正文",
+            content_type=ContentType.LONG_ARTICLE,
+        )
+        session.add(article)
+        session.flush()
+        entry = record_type(account_id=fixture.account_id, article_id=article.id, **fields)
+        session.add(entry)
+        session.flush()
+        entry_id = entry.id
+
+    response = client.delete(f"/accounts/{fixture.account_id}", headers={"X-API-Key": _LEGACY_API_KEY})
+    assert response.status_code == 409
+    assert "记录" in response.json()["detail"]
+    with testing_session() as session:
+        assert session.get(Account, fixture.account_id) is not None
+        assert session.get(record_type, entry_id).account_id == fixture.account_id
 
 
 def test_account_identity_update_distinguishes_invalid_input_from_missing_account(

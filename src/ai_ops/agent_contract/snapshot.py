@@ -287,6 +287,10 @@ def public_content_snapshot(snapshot: StoredApprovalContent) -> ApprovalContentS
     )
 
 
+def image_asset_reference(article_id: int, asset_id: int) -> str:
+    return f"/admin/api/articles/{article_id}/assets/{asset_id}"
+
+
 def publish_content_from_snapshot(snapshot: StoredApprovalContent) -> PublishContent:
     """Build a publisher payload without consulting the mutable Article row."""
 
@@ -304,6 +308,10 @@ def publish_content_from_snapshot(snapshot: StoredApprovalContent) -> PublishCon
         body=snapshot.body,
         content_type=snapshot.content_type,
         images=images,
+        approved_image_refs=[
+            image_asset_reference(snapshot.content_id, asset.asset_id)
+            for asset in snapshot.assets if asset.asset_type == AssetType.IMAGE
+        ],
         videos=videos,
         tags=tags,
         extra=snapshot.extra,

@@ -1,0 +1,168 @@
+.project-settings {
+  --settings-accent: var(--ui-primary);
+  --settings-tint: #f1efff;
+  --settings-border: #e1e3ed;
+  --settings-muted: #60677b;
+  --settings-pad: clamp(20px, 2.1vw, 30px);
+  container-type: inline-size;
+}
+
+.settings-page-heading { margin: 0 0 17px; min-height: 46px }
+.settings-page-heading h1 { font-size: clamp(27px, 2.2vw, 35px); font-weight: 700; letter-spacing: -.04em }
+.settings-page-heading .new-project-button { min-height: 40px; padding-inline: 16px; background: #fff; border-color: #d9dce8; border-radius: 9px }
+.project-settings .project-sections { display: block }
+.project-settings .settings-tab-list {
+  display: flex; justify-content: flex-start; gap: 25px; width: 100%; height: auto; padding: 0;
+  background: transparent; border: 0; border-bottom: 1px solid var(--settings-border); border-radius: 0;
+}
+.project-settings .settings-tab {
+  position: relative; flex: none; gap: 8px; min-height: 47px; padding: 8px 4px 12px;
+  border: 0; border-radius: 5px 5px 0 0; background: transparent; box-shadow: none;
+  color: var(--settings-muted); font-size: 14px; font-weight: 550;
+}
+.project-settings .settings-tab:hover { color: var(--settings-accent) }
+.project-settings .settings-tab[data-state=active] { color: var(--settings-accent); background: transparent; box-shadow: none; font-weight: 680 }
+.settings-tab[data-state=active]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 3px; background: currentColor; border-radius: 3px 3px 0 0 }
+.settings-tab:focus-visible { outline: 2px solid var(--settings-accent); outline-offset: -3px }
+
+.settings-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(265px, .49fr); gap: 22px; align-items: start; margin-top: 23px }
+.settings-content, .settings-stack, .settings-content [role=tabpanel] { min-width: 0 }
+.settings-stack { display: grid; gap: 18px }
+.settings-content [role=tabpanel][data-state=inactive] { display: none }
+.project-settings .settings-section, .project-summary {
+  min-width: 0; background: #fff; border: 1px solid var(--settings-border); border-radius: 15px;
+  box-shadow: 0 3px 12px rgb(27 32 55 / 3%);
+}
+.project-settings .settings-section { padding: var(--settings-pad); overflow-wrap: anywhere }
+.project-settings .settings-section > header { display: flex; align-items: center; gap: 12px; margin-bottom: 23px }
+.project-settings .settings-section h2 { font-size: 19px; line-height: 1.45; font-weight: 670; letter-spacing: -.02em }
+.project-settings .settings-section > header > svg {
+  box-sizing: border-box; width: 36px; height: 36px; padding: 8px; flex: none;
+  background: var(--settings-tint); color: var(--settings-accent); border-radius: 10px; stroke-width: 1.7;
+}
+.project-settings .settings-form, .project-settings-dialog .settings-form { display: grid; max-width: none; gap: 18px }
+.project-settings .settings-form label, .project-settings .settings-form legend, .project-settings-dialog .settings-form label {
+  font-size: 14px; line-height: 1.5; font-weight: 570; color: #30364a;
+}
+.settings-field, .writing-fields > label, .writing-fields > div, .project-settings-dialog .settings-form > label {
+  display: grid; align-content: start; min-width: 0; gap: 8px;
+}
+.project-settings :is([data-slot=input], [data-slot=textarea], .field-select),
+.project-settings-dialog :is([data-slot=input], .field-select) {
+  width: 100%; min-width: 0; max-width: none; border-radius: 8px; border-color: #cdd1df;
+  box-shadow: none; background: #fff; font-size: 14px; font-weight: 400;
+}
+.project-settings :is([data-slot=input], .field-select), .project-settings-dialog :is([data-slot=input], .field-select) { min-height: 43px; padding-inline: 13px }
+.project-settings [data-slot=textarea] { resize: vertical; min-height: 88px; padding: 10px 13px; line-height: 1.65 }
+.project-settings :is(input, textarea)::placeholder { color: #777e90 }
+.project-settings :is([data-slot=input], [data-slot=textarea], .field-select):focus-visible {
+  border-color: var(--settings-accent); outline: 2px solid #dfdcff; outline-offset: 1px;
+}
+.project-settings .field-hint, .project-settings .settings-note { font-size: 13px; line-height: 1.65; color: var(--settings-muted); font-weight: 400 }
+.project-settings .settings-note { padding: 11px 14px; background: #f6f7fa; overflow-wrap: anywhere }
+.settings-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px;
+  padding-top: 17px; border-top: 1px solid #ececf3;
+}
+.settings-actions > span:first-child { margin-right: auto }
+.project-settings [data-slot=button], .project-settings-dialog [data-slot=button] { min-height: 38px; border-radius: 8px }
+.project-settings [data-slot=button][data-variant=default]:disabled { opacity: 1; color: #625998; background: #eceaf8 }
+.save-state { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 13px; color: var(--settings-muted) }
+.save-state svg { width: 15px; height: 15px; color: #357864 }
+.project-settings .project-links > header { margin-bottom: 14px }
+.project-links > a {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 13px; align-items: center;
+  padding: 15px 2px; border-top: 1px solid #ececf3; color: var(--ui-ink);
+}
+.project-links > a:last-child { padding-bottom: 2px }
+.project-links strong, .project-links small { display: block }
+.project-links strong { font-size: 15px; font-weight: 600 }
+.project-links small { margin-top: 3px; color: var(--settings-muted); font-size: 13px }
+.entry-icon { display: grid; place-items: center; width: 34px; height: 38px; color: #656b82 }
+.entry-icon svg { width: 20px; height: 20px; stroke-width: 1.7 }
+.project-links > a > svg { width: 17px; height: 17px; color: #81879a }
+.project-links > a:hover :is(strong, svg) { color: var(--settings-accent) }
+
+.project-summary { overflow: hidden; align-self: start }
+.project-cover { display: block; width: 100%; height: auto; aspect-ratio: 2.22; object-fit: cover; object-position: center 52%; background: #dbd6f5 }
+.project-summary-body { padding: 21px 23px 23px }
+.summary-identity p { color: var(--settings-muted); font-size: 13px }
+.summary-identity h2 {
+  margin-top: 3px; font-size: clamp(21px, 1.8vw, 27px); font-weight: 680; line-height: 1.35; letter-spacing: -.025em;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
+}
+.summary-stats { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); margin: 19px 0 16px; padding-block: 14px; border-block: 1px solid #e9eaf1 }
+.summary-stats div + div { border-left: 1px solid var(--settings-border); padding-left: 18px }
+.summary-stats dt { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--settings-muted) }
+.summary-stats svg { width: 15px; height: 15px; stroke-width: 1.65 }
+.summary-stats dd { margin-top: 2px; font: 600 25px/1.35 Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums }
+.summary-facts { display: grid; gap: 9px; font-size: 13px }
+.summary-facts > div { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 13px; align-items: baseline }
+.summary-facts dt { color: var(--settings-muted) }
+.summary-facts dd { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
+
+.writing-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 17px 18px; min-width: 0 }
+.writing-fields .full-field { grid-column: 1 / -1 }
+.field-caption { display: flex; align-items: baseline; gap: 8px }
+.field-caption small { font-size: 12px; color: var(--settings-muted) }
+.project-settings .settings-form legend { margin-bottom: 9px }
+.settings-disclosure { min-width: 0; border: 1px solid var(--settings-border); border-radius: 9px; overflow: hidden }
+.settings-disclosure > summary {
+  display: flex; align-items: center; gap: 9px; min-height: 45px; padding: 10px 14px;
+  background: #f8f8fc; list-style: none; font-size: 14px; font-weight: 550;
+}
+.settings-disclosure > summary::-webkit-details-marker { display: none }
+.settings-disclosure > summary svg { width: 16px; height: 16px; color: #65677e; flex: none }
+.settings-disclosure > summary svg:last-child { margin-left: auto }
+.settings-disclosure[open] > summary svg:last-child { transform: rotate(180deg) }
+.settings-disclosure > summary:focus-visible { outline: 2px solid var(--settings-accent); outline-offset: -3px }
+.disclosure-body { display: grid; min-width: 0; gap: 12px; padding: 15px }
+.disclosure-body > button { justify-self: start }
+.template-disclosure, .connection-section { margin-top: 20px }
+.agent-runtime { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px }
+.agent-runtime strong { font-size: 18px; font-weight: 640 }
+.agent-runtime .field-hint { margin-top: 3px }
+.runtime-state { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 10px; background: #f2f3f7; border-radius: 12px; color: #535c71; font-size: 13px }
+.runtime-state::before { content: ""; flex: none; width: 6px; height: 6px; align-self: center; border-radius: 50%; background: currentColor }
+.runtime-state[data-ready=true] { color: #236c52; background: #ecf6ef }
+.agent-runtime-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 17px }
+.permission-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px }
+.project-settings .permission-option { display: flex; align-items: center; gap: 8px; min-height: 43px; padding: 8px 11px; border: 1px solid var(--settings-border); border-radius: 7px; cursor: pointer; font-weight: 450 }
+.permission-option input, .template-disclosure input[type=checkbox] { width: 16px; height: 16px; flex: none; accent-color: var(--settings-accent) }
+.project-settings .permission-option:has(:checked) { border-color: #c8c3f4; background: #f6f5ff; color: #49419d }
+.project-settings .permission-option:has(:disabled) { background: #f7f8fa; color: #73798a; cursor: default }
+.connection-config { display: grid; gap: 13px; margin: 20px 0; padding: 17px; border: 1px solid #d4d0f1; border-radius: 10px; background: #faf9ff }
+.connection-usage { padding-top: 18px; border-top: 1px solid var(--settings-border); display: grid; gap: 10px }
+.connection-usage h3 { font-size: 15px; font-weight: 600 }
+.settings-empty { display: grid; place-items: center; gap: 9px; padding: 28px 16px; background: #f8f8fc; color: var(--settings-muted); border-radius: 9px; text-align: center; font-size: 14px }
+.settings-empty svg { width: 29px; height: 29px; stroke-width: 1.5; color: #757298 }
+.project-settings .claim-target { min-width: 0; max-width: 100% }
+.claim-target span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+@container (max-width: 760px) {
+  .settings-layout { grid-template-columns: minmax(0,1fr); gap: 16px }
+  .project-summary { display: grid; grid-template-columns: 88px minmax(0,1fr) auto; gap: 13px 16px; align-items: center; padding: 17px }
+  .project-summary-body { display: contents }
+  .project-cover { grid-area: 1 / 1; width: 88px; height: 70px; border-radius: 8px }
+  .summary-identity { grid-area: 1 / 2 }
+  .summary-stats { grid-area: 1 / 3; margin: 0; padding: 0; border: 0; gap: 10px }
+  .summary-stats div + div { padding-left: 10px }
+  .summary-stats dd { font-size: 20px }
+  .summary-facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--settings-border); gap: 8px 18px }
+}
+@container (max-width: 510px) {
+  .settings-page-heading { margin-bottom: 9px }
+  .project-settings .settings-tab-list { gap: 0 }
+  .project-settings .settings-tab { flex: 1; min-width: 0; font-size: 13px; padding-inline: 2px }
+  .settings-tab svg { display: none }
+  .settings-layout { margin-top: 16px }
+  .project-settings .settings-section { padding: 18px }
+  .project-settings .settings-section > header { margin-bottom: 17px }
+  .writing-fields, .permission-grid { grid-template-columns: minmax(0,1fr) }
+  .project-settings [data-slot=button] { min-height: 44px }
+  .project-summary { grid-template-columns: minmax(0,1fr) 88px }
+  .project-cover { grid-area: 1 / 2 }
+  .summary-identity { grid-area: 1 / 1 }
+  .summary-stats { grid-area: 2 / 1 / 3 / -1; padding-block: 11px; border-block: 1px solid var(--settings-border) }
+  .summary-facts { display: grid; justify-content: stretch; border: 0; padding-top: 0 }
+}

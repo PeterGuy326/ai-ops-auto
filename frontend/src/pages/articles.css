@@ -1,0 +1,64 @@
+﻿.manuscript-library {
+  max-width: 1240px;
+  margin: 4px auto 0;
+}
+.library-heading, .library-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.library-heading { margin-bottom: 20px }
+.library-heading h1 {
+  font-size: clamp(24px, 1.65vw, 30px);
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -.035em;
+}
+.library-heading p, .welcome-copy p {
+  margin: 5px 0 0;
+  font-size: 14px;
+  color: var(--ui-muted);
+}
+.library-welcome, .library-list, .library-loading {
+  background: #fff;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.library-welcome {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #fcfbf8;
+  min-height: clamp(248px, 24vw, 320px);
+}
+.welcome-copy {
+  align-self: center;
+  padding: clamp(28px, 4vw, 64px);
+}
+.welcome-copy h2 { font-size: clamp(21px, 1.5vw, 27px); line-height: 1.4; font-weight: 620 }
+.welcome-copy p { margin: 10px 0 24px; line-height: 1.7; max-width: 28em }
+.welcome-photo { width: 100%; height: 100%; max-height: 320px; object-fit: cover; object-position: center 60% }
+.library-toolbar { padding: 16px 20px; border-bottom: 1px solid var(--ui-line) }
+.library-states { display: flex; gap: 2px; background: #f2f3f7; border-radius: 8px; padding: 3px }
+.library-states button { padding: 6px 12px; color: #535c70; font-size: 13px; line-height: 20px; border-radius: 6px; white-space: nowrap }
+.library-states button[aria-pressed=true] { background: white; color: #403896; box-shadow: 0 1px 4px #24294324; font-weight: 600 }
+.library-states button:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 1px }
+.library-list .table-wrap { padding: 10px 16px }
+.library-list .article-link { font-size: 14px }
+.library-list .recent-table td { font-size: 13px }
+.library-loading { padding: 32px }
+.library-no-results { display: grid; min-height: 240px; place-content: center; justify-items: center; gap: 14px }
+.library-no-results svg { color: var(--ui-muted) }
+.library-no-results h2 { font-size: 17px; font-weight: 550 }
+@media(max-width:700px) {
+  .library-welcome { grid-template-columns: 1fr; min-height: auto }
+  .welcome-photo { order: -1; height: clamp(120px, 32vw, 175px) }
+  .welcome-copy { padding: 22px }
+  .library-heading { gap: 12px }
+  .library-toolbar { padding: 12px; gap: 10px }
+  .library-states { flex-wrap: wrap }
+  .library-states button { min-height: 42px; padding-inline: 8px }
+  .library-list .table-wrap { padding: 6px }
+}

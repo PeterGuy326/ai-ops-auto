@@ -12,7 +12,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from ai_ops.api.auth import (
     UI_SESSION_COOKIE,
@@ -28,11 +27,10 @@ from ai_ops.core.models import Article, Base, PublishJob
 
 
 @pytest.fixture
-def ui_app(monkeypatch):
+def ui_app(monkeypatch, tmp_path):
     engine = create_engine(
-        "sqlite://",
+        "sqlite:///" + (tmp_path / "workbench.db").as_posix(),
         connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
         future=True,
     )
     Base.metadata.create_all(engine)
@@ -377,13 +375,13 @@ def test_agent_principals_disable_empty_key_api_and_ui_bypasses(
     assert login_response.status_code == 401
 
 
-def test_entrypoint_never_logs_database_password():
+def test_entrypoint_never_logs_database_password(entrypoint_bash):
     repo_root = Path(__file__).resolve().parent.parent
     database_url = "postgresql://entry-user:s3cr3t-pass@db.internal:5432/ai_ops"
     env = os.environ.copy()
     env.update({"DATABASE_URL": database_url, "SKIP_MIGRATIONS": "1"})
     result = subprocess.run(
-        ["bash", str(repo_root / "docker-entrypoint.sh"), "true"],
+        [entrypoint_bash, "./docker-entrypoint.sh", "true"],
         cwd=repo_root,
         env=env,
         text=True,

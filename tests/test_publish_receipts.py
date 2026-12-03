@@ -7,7 +7,7 @@ from ai_ops.core.schemas import PublishResult
 from ai_ops.runtime import receipts
 
 
-def test_receipt_spool_is_atomic_redacted_and_exact(tmp_path, monkeypatch):
+def test_receipt_spool_is_atomic_redacted_and_exact(tmp_path, monkeypatch, assert_private_file):
     monkeypatch.setattr(receipts.settings, "data_dir", tmp_path)
     operation_id = "a" * 32
     result = PublishResult(
@@ -31,7 +31,7 @@ def test_receipt_spool_is_atomic_redacted_and_exact(tmp_path, monkeypatch):
     )
 
     assert path is not None and path.is_file() and not path.is_symlink()
-    assert path.stat().st_mode & 0o077 == 0
+    assert_private_file(path)
     serialized = path.read_text(encoding="utf-8")
     assert "must-not-leak" not in serialized
     assert "body and cookie" not in serialized

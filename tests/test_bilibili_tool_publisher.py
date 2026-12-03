@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import stat
+import venv
+from pathlib import Path
 
 import pytest
 
@@ -556,7 +557,7 @@ def test_version_gate_rejects_unaudited_builds(bili_settings, monkeypatch):
             assert "未经审计" in reason
 
 
-def test_login_imports_operator_cookie_file_and_never_starts_qr_login(bili_settings, monkeypatch):
+def test_login_imports_operator_cookie_file_and_never_starts_qr_login(bili_settings, monkeypatch, assert_private_file):
     profiles, _ = bili_settings
     pub = BilibiliToolPublisher()
     home = profiles / "account_3"
@@ -571,7 +572,7 @@ def test_login_imports_operator_cookie_file_and_never_starts_qr_login(bili_setti
         if args[0] == "--version":
             return _CommandResult(started=True, returncode=0, stdout=_VERSION_OUTPUT)
         if args[0] == "login":
-            assert stat.S_IMODE(cookie_file.stat().st_mode) == 0o600
+            assert_private_file(cookie_file)
             return _CommandResult(started=True, returncode=0, stdout="Login success!\n")
         return _CommandResult(started=True, returncode=0, stdout="Current account: 某UP主\n")
 
@@ -652,27 +653,24 @@ _VERSION_OUTPUT = "bilitool 0.1.3 and source code at https://github.com/timerrin
 # ----- real exec path: argv, isolation and credential boundaries -----
 
 
-def _install_fake_bilitool(profiles, account_id: int, body: str) -> None:
-    bin_dir = profiles / f"account_{account_id}" / "venv" / "bin"
-    bin_dir.mkdir(parents=True)
-    binary = bin_dir / "bilitool"
-    binary.write_text("#!/bin/sh\n" + body, encoding="utf-8")
-    binary.chmod(0o700)
+def _install_fake_bilitool(profiles, account_id: int) -> None:
+    root = profiles / f"account_{account_id}" / "venv"
+    builder = venv.EnvBuilder(symlinks=False)
+    builder.create(root)
+    python = Path(builder.ensure_directories(root).env_exe)
+    python.rename(python.with_name("bilitool.exe" if os.name == "nt" else "bilitool"))
 
 
 def test_real_exec_passes_every_flag_and_no_secret(bili_settings, monkeypatch):
     """Drive the real exec path with a fake bilitool that echoes its argv."""
     profiles, assets = bili_settings
     pub = BilibiliToolPublisher()
-    script = """
-for a in "$@"; do printf '%s\\n' "$a"; done
-printf '%s\\n' "$HOME" "$FERNET_KEY" "$API_KEY"
-"""
-    _install_fake_bilitool(profiles, 5, script)
+    script = "import os,sys; print(*sys.argv[1:], os.environ['HOME'], os.getenv('FERNET_KEY',''), os.getenv('API_KEY',''), sep=chr(10))"
+    _install_fake_bilitool(profiles, 5)
     monkeypatch.setenv("FERNET_KEY", "fernet-must-not-leak")
     monkeypatch.setenv("API_KEY", "apikey-must-not-leak")
 
-    result = asyncio.run(pub._run(5, "upload", "v.mp4", "--title", "T; rm -rf /"))
+    result = asyncio.run(pub._run(5, "-c", script, "upload", "v.mp4", "--title", "T; rm -rf /"))
 
     assert result.started is True
     assert result.returncode == 0
@@ -700,10 +698,10 @@ def test_only_the_account_venv_binary_is_used(bili_settings, monkeypatch):
     assert result.started is False
     assert "未安装" in (result.error or "")
 
-    _install_fake_bilitool(profiles, 1, "echo account-venv\n")
-    _install_fake_bilitool(profiles, 2, "echo other-account\n")
-    assert asyncio.run(pub._run(1, "--version")).stdout == "account-venv\n"
-    assert asyncio.run(pub._run(2, "--version")).stdout == "other-account\n"
+    for account_id in (1, 2):
+        _install_fake_bilitool(profiles, account_id)
+        result = asyncio.run(pub._run(account_id, "-c", "import sys; print(sys.executable)"))
+        assert Path(result.stdout.strip()) == Path(pub._resolved_binary(account_id))
 
 
 @pytest.mark.parametrize("account_id", [0, -1])

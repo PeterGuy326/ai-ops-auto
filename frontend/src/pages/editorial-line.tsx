@@ -5,6 +5,8 @@ import { Check, ChevronDown, FilePenLine, RefreshCw, X } from "lucide-react"
 import { api, type EditorialVerdict } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { QueryError } from "@/components/query-error"
+import { useTopicFilter } from "@/hooks/use-topic-filter"
+import { ProjectWritingReview } from "@/components/project-writing-review"
 
 function VerdictBadge({ v, stale }: { v: EditorialVerdict | null; stale: boolean }) {
   if (!v || stale) return <span className="rounded-full border border-dashed px-2 py-0.5 text-xs text-muted-foreground">{v ? "路线已改，待重审" : "未审核"}</span>
@@ -14,6 +16,11 @@ function VerdictBadge({ v, stale }: { v: EditorialVerdict | null; stale: boolean
 }
 
 export default function EditorialLine() {
+  const {topicId} = useTopicFilter()
+  return topicId ? <ProjectWritingReview key={topicId} topicId={topicId}/> : <LegacyEditorialLine/>
+}
+
+function LegacyEditorialLine() {
   const client = useQueryClient()
   const query = useQuery({ queryKey: ["editorial-line"], queryFn: api.editorialLine })
   const [draft, setDraft] = useState<string | null>(null)

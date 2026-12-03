@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="creator-workspace.css">
+  <title>创作工作台 · 交互原型</title>
+</head>
+<body class="studio">
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" aria-label="项目导航">
+      <div class="wordmark"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>创作工作台</div>
+      <div class="project-picker">
+        <span id="project-monogram" class="monogram"></span>
+        <span id="project-name"></span><span class="picker-arrow" data-icon="chevrons"></span>
+        <select id="project-select" aria-label="切换创作项目"></select>
+      </div>
+      <nav id="navigation" aria-label="页面"></nav>
+      <div class="local-status"><span data-icon="monitor"></span><div>本地演示<small>数据仅在本页内生效</small></div></div>
+    </aside>
+    <button id="nav-shade" hidden aria-label="收起导航"></button>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="crumb"><button id="mobile-menu" class="icon-button" aria-label="展开导航" aria-controls="sidebar" aria-expanded="false"><span data-icon="menu"></span></button><span class="crumb-root">创作项目</span><span class="slash">/</span><button id="crumb-project"></button><span id="crumb-page"></span></div>
+        <button id="search-open" class="search-open" aria-label="搜索稿件"><span data-icon="search"></span><span>搜索稿件</span><kbd>Ctrl K</kbd></button>
+      </header>
+      <main id="main" tabindex="-1"></main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><div class="dialog-heading"><h2 id="dialog-title"></h2><button class="icon-button" type="button" id="dialog-close" aria-label="关闭"><span data-icon="x"></span></button></div><div id="dialog-content"></div></form></dialog>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <script src="creator-workspace.js"></script>
+</body>
+</html>

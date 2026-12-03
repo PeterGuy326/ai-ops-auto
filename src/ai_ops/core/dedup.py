@@ -87,6 +87,8 @@ def is_too_similar(
     account_id: int,
     days: int = 7,
     threshold: int = 3,
+    *,
+    session_scope_factory=None,
 ) -> bool:
     """检查 text 与该账号过去 N 天发布过的 articles.body 是否过于相似。
 
@@ -106,7 +108,7 @@ def is_too_similar(
         return False
 
     since = datetime.utcnow() - timedelta(days=days)
-    with session_scope() as s:
+    with (session_scope_factory or session_scope)() as s:
         rows = (
             s.query(Article.body)
             .join(PublishJob, PublishJob.article_id == Article.id)

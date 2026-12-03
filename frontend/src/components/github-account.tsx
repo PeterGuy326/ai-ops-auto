@@ -7,8 +7,8 @@ const linkStyle = "text-sm font-medium underline underline-offset-4"
 
 export function GitHubAccountPanel({ topicId }: { topicId?: number | null }) {
   const client = useQueryClient()
-  const query = useQuery({ queryKey: ["github-account"], queryFn: api.githubAccount })
-  const sync = useMutation({ mutationFn: api.syncGithub, onSuccess: data => client.setQueryData(["github-account"], data) })
+  const query = useQuery({ queryKey: ["github-account",topicId], queryFn: () => topicId ? api.projectGithub(topicId) : api.githubAccount() })
+  const sync = useMutation({ mutationFn: () => topicId ? api.syncProjectGithub(topicId) : api.syncGithub(), onSuccess: data => client.setQueryData(["github-account",topicId], data) })
   const account = query.data
   if (!account) return <QueryError error={query.error}/>
   if (topicId && topicId !== account.topic_id) return null
@@ -38,7 +38,7 @@ export function GitHubAccountPanel({ topicId }: { topicId?: number | null }) {
         <tbody>{account.daily.map(row => <tr key={row.date}><td className="pr-6">{row.date}</td><td>{row.views ?? "—"}</td><td>{row.clones ?? "—"}</td></tr>)}</tbody>
       </table><p className="mt-2 text-xs text-muted-foreground">— 表示接口未提供当天的记录。</p>
     </details>}
-    {account.profile_readme === false && <p className="text-sm">下一步建议给个人主页补一份 README，先说明「AI 商业本体论」研究什么，再链接主项目和技术手记。</p>}
+    {account.profile_readme === false && <p className="text-sm">当前账号尚无个人主页 README。</p>}
     {account.open_work && <details><summary className="cursor-pointer text-sm font-medium">最近待处理的 Issue / PR（{account.open_work.length}）</summary>
       {account.open_work.length ? <ul className="space-y-1 pt-2">{account.open_work.map(w => <li key={w.number}><a className={linkStyle} href={w.url} target="_blank" rel="noreferrer">{w.kind} #{w.number} · {w.title}</a></li>)}</ul> : <p className="pt-2 text-sm">当前主项目没有开放的 Issue 或 PR。</p>}
     </details>}

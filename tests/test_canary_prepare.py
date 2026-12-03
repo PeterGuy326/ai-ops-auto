@@ -386,7 +386,7 @@ def test_bilibili_prepare_checks_the_binary_the_adapter_will_run(canary_env, mon
     assert canary.main(["prepare", "bilibili", "--name", "bili"]) == 1
 
     assert adapter.credentials_seen == []  # stopped before touching the login
-    assert "account_1/venv" in capsys.readouterr().err
+    assert str(Path("account_1/venv")) in capsys.readouterr().err
 
 
 def test_publish_passes_the_cdn_line_to_the_adapter(canary_env, monkeypatch, tmp_path):

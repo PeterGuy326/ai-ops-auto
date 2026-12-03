@@ -11,15 +11,17 @@
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
 import json
 
 import httpx
 import pytest
 
 from ai_ops.config import settings
+from ai_ops.agent_contract.digest import canonical_sha256
 from ai_ops.core.enums import AccountHealth, ContentType, Platform, PublisherKind
 from ai_ops.core.schemas import PublishContent
-from ai_ops.publishers.wechat_mp_api import WechatMpApiPublisher
+from ai_ops.publishers.wechat_mp_api import WechatMpApiPublisher, _inline_file
 
 
 @pytest.fixture(autouse=True)
@@ -136,6 +138,70 @@ def test_multiple_images_rejected():
     result = asyncio.run(pub.publish(1, CREDENTIAL, _content(images=["a.jpg", "b.jpg"])))
     assert result.success is False
     assert "仅支持封面图 1 张" in (result.error or "")
+
+
+@pytest.mark.parametrize("upload_ok", [True, False])
+def test_inline_upload_maps_approved_images_only_in_delivery_html(tmp_path, upload_ok):
+    from PIL import Image
+
+    first, second = tmp_path / "cover.png", tmp_path / "chart.jpg"
+    Image.new("RGB", (8, 8)).save(first)
+    Image.new("RGB", (9, 9)).save(second)
+    refs = ["/admin/api/articles/7/assets/81", "/admin/api/articles/7/assets/82"]
+    body = f"![甲]({refs[0]})\n\n![乙]({refs[1]})\n\n![再看甲]({refs[0]})\n\n`{refs[1]}`"
+    content = _content(body=body, images=[str(first), str(second)], approved_image_refs=refs,
+                       exact_approval=True, approved_publisher_kind="wechat_mp_api")
+    uploaded = []
+
+    def upload(request):
+        uploaded.append(request.content)
+        if not upload_ok:
+            return httpx.Response(200, json={"errcode": 40005})
+        return httpx.Response(200, json={"url": f"http://mmbiz.qpic.cn/{len(uploaded)}?a=1&b=2"})
+
+    router = (_Router().on("/cgi-bin/stable_token", _token_ok).on("/cgi-bin/material/add_material", _material_ok)
+              .on("/cgi-bin/media/uploadimg", upload).on("/cgi-bin/draft/add", _draft_ok)
+              .on("/cgi-bin/freepublish/submit", _submit_ok).on("/cgi-bin/freepublish/get", _status_ok))
+    pub = _make_publisher(router)
+    content.approved_renderer_payload_digest = canonical_sha256(pub.agent_contract_digest_material(content))
+    result = asyncio.run(pub.publish(1, CREDENTIAL, content))
+    assert content.body == body
+    drafts = [json.loads(r.content)["articles"][0] for path, r in router.calls if path.endswith("/draft/add")]
+    assert result.success == upload_ok
+    if not upload_ok:
+        assert result.raw_response["stage"] == "inline_upload" and not drafts
+        return
+    assert first.read_bytes() in uploaded[0] and second.read_bytes() in uploaded[1]
+    assert len(uploaded) == 2 and len(drafts) == 1
+    assert drafts[0]["thumb_media_id"] == "COVER_MEDIA_ID"
+    assert drafts[0]["content"].count('src="http://mmbiz.qpic.cn/1?a=1&amp;b=2"') == 2
+    assert 'src="http://mmbiz.qpic.cn/2?a=1&amp;b=2"' in drafts[0]["content"]
+    assert f"<code>{refs[1]}</code>" in drafts[0]["content"]
+
+
+def test_inline_upload_rejects_reference_to_another_article():
+    content = _content(body="![错图](/admin/api/articles/8/assets/81)",
+                       images=["existing.png"], approved_image_refs=["/admin/api/articles/7/assets/81"],
+                       exact_approval=True, approved_publisher_kind="wechat_mp_api")
+    router = _Router()
+    pub = _make_publisher(router)
+    content.approved_renderer_payload_digest = canonical_sha256(pub.agent_contract_digest_material(content))
+    result = asyncio.run(pub.publish(1, CREDENTIAL, content))
+    assert not result.success and "本地附件" in result.error
+    assert not router.calls
+
+
+def test_oversized_inline_png_is_reencoded_only_for_wechat(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "chart.png"
+    Image.new("RGBA", (640, 640), (80, 96, 124, 100)).save(source, compress_level=0)
+    original = source.read_bytes()
+    assert len(original) > 1024 * 1024
+    name, data, mime = _inline_file(source)
+    assert name == "chart.jpg" and mime == "image/jpeg" and len(data) < 1024 * 1024
+    assert Image.open(BytesIO(data)).size == (640, 640)
+    assert source.read_bytes() == original
 
 
 def test_title_too_long_rejected():

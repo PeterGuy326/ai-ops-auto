@@ -1,72 +1,83 @@
-import { Link, useLocation } from "react-router-dom"
-import { useState } from "react"
+﻿import { useState } from "react"
+import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
+import { ListFilter, SearchX } from "lucide-react"
 import { api } from "@/lib/api"
-import { archiveTime, articleStatus, hasCover, platformNames, typeNames } from "@/lib/article-labels"
+import { archiveTime, platformNames } from "@/lib/article-labels"
 import { useTopicFilter } from "@/hooks/use-topic-filter"
 import { groupEditions } from "@/lib/article-groups"
-import { Badge } from "@/components/ui/badge"
 import { QueryError } from "@/components/query-error"
-import { ArticleCover } from "@/components/article-cover"
+import { ManuscriptTable } from "@/components/manuscript-table"
+import { NewManuscript, VoiceLibrary } from "@/components/writing-library"
+import { Button } from "@/components/ui/button"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import desk from "@/assets/research-desk.jpg"
+import "./articles.css"
 
-import { PlatformWorkLinks } from "@/components/platform-work-links"
+const filters = [
+  ["all", "全部稿件"], ["local", "本地草稿"], ["draft", "平台草稿"], ["published", "已发表"],
+] as const
 
 export default function Articles() {
   const { topicId } = useTopicFilter()
-  const { search } = useLocation()
-  const [platform, setPlatform] = useState("")
-  const [kind, setKind] = useState("")
+  const [platform, setPlatform] = useState("all")
+  const [kind, setKind] = useState("all")
   const articles = useQuery({ queryKey: ["articles", { topic_id: topicId }], queryFn: () => api.articles(topicId) })
   const topics = useQuery({ queryKey: ["topics"], queryFn: api.topics })
-  const topicMap = new Map(topics.data?.map(t => [t.id, t.name]))
-  const platforms = [...new Set(articles.data?.flatMap(a => a.target_platforms))]
-  const visible = articles.data?.filter(a => (!platform || a.target_platforms.includes(platform)) &&
-    (!kind || (kind === "local" ? a.status === "draft" && !a.extra?.platform_archive :
-      kind === "draft" ? a.extra?.platform_archive?.kind === "draft" : a.status === "published")))
-  if (topics.data?.some(t => t.id === topicId && t.category === "backfill")) {
-    visible?.sort((a, b) => archiveTime(b.extra?.platform_archive?.date) - archiveTime(a.extra?.platform_archive?.date))
+  const collaboration = useQuery({queryKey:["news-collaboration",topicId], enabled:!!topicId,
+    queryFn:()=>api.newsCollaboration(topicId!)})
+  const project = topics.data?.find(t => t.id === topicId)
+  const rows = articles.data ?? []
+  const platforms = [...new Set(rows.flatMap(a => a.target_platforms))]
+  const visible = rows.filter(a => {
+    if (platform !== "all" && !a.target_platforms.includes(platform)) return false
+    if (kind === "local") return a.status === "draft" && !a.extra?.platform_archive
+    if (kind === "draft") return a.extra?.platform_archive?.kind === "draft"
+    if (kind === "published") return a.status === "published" || a.publication_states?.includes("public")
+    return true
+  })
+  if (project?.category === "backfill") {
+    visible.sort((a, b) => archiveTime(b.extra?.platform_archive?.date) - archiveTime(a.extra?.platform_archive?.date))
   }
-  return <section className="mx-auto max-w-6xl space-y-5">
-    <div className="flex flex-wrap items-baseline gap-3">
-      <h1 className="text-2xl font-semibold tracking-tight">文章库</h1>
-      {visible && <span className="text-sm text-muted-foreground">{visible.length} 篇</span>}
-      <Link to="/team" className="ml-auto text-sm underline underline-offset-4">查看 AI 商业本体论选题</Link>
-    </div>
-    <div className="flex flex-wrap gap-2">
-      <select aria-label="筛选平台" className="rounded-md border bg-background px-2 py-1 text-sm" value={platform} onChange={e => setPlatform(e.target.value)}>
-        <option value="">全部平台</option>{platforms.map(p => <option key={p} value={p}>{platformNames[p] ?? p}</option>)}
-      </select>
-      <select aria-label="筛选稿件状态" className="rounded-md border bg-background px-2 py-1 text-sm" value={kind} onChange={e => setKind(e.target.value)}>
-        <option value="">全部状态</option><option value="published">已发表</option><option value="draft">平台草稿</option><option value="local">本地草稿</option>
-      </select>
-    </div>
-    {articles.error ? <QueryError error={articles.error}/> : articles.isPending ? <p>正在读取稿件…</p> :
-      !visible?.length ? <p className="text-muted-foreground">当前筛选下暂无稿件。</p> :
-      <div className="grid items-start gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {groupEditions(visible).map((group, index) => {
-          const lead = group[0]
-          return <article key={lead.id} aria-label={lead.title} className="overflow-hidden rounded-xl border bg-card">
-            {hasCover(lead) && <Link to={`/articles/${lead.id}${search}`} className="block focus-visible:ring-2 focus-visible:ring-inset">
-              <ArticleCover id={lead.id} title={lead.title} priority={index < 3} className="aspect-video"/>
-            </Link>}
-            <div className="px-4 pb-2 pt-3">
-              <div className="mb-1 flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
-                <span>{topicMap.get(lead.topic_id)}</span>
-                {group.length > 1 && <span>{group.length} 份平台稿</span>}
-              </div>
-              <ul className="divide-y">{group.map(a => <li key={a.id} className="py-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>{a.target_platforms.map(p => platformNames[p] ?? p).join("、") || typeNames[a.content_type]} · {archiveTime(a.extra?.platform_archive?.date)
-                    ? new Date(archiveTime(a.extra.platform_archive?.date)).toLocaleDateString("zh-CN") : `#${a.id}`}</span>
-                  <Badge variant="secondary">{articleStatus(a)}</Badge>
-                </div>
-                <Link to={`/articles/${a.id}${search}`} className={`leading-snug hover:underline focus-visible:underline ${a.id === lead.id ? "text-lg font-semibold" : "text-sm font-medium"}`}>{a.title}</Link>
-                <PlatformWorkLinks article={a}/>
-                {a.scheduled_at && <p className="mt-1 text-xs text-muted-foreground">排程 {new Date(a.scheduled_at).toLocaleString("zh-CN")}</p>}
-              </li>)}</ul>
-            </div>
-          </article>
-        })}
-      </div>}
+  const create = topics.isSuccess && !topics.data.length
+    ? <Button asChild><Link to="/settings">创建项目</Link></Button>
+    : <NewManuscript topics={topics.data ?? []} topicId={topicId}/>
+  return <section className="manuscript-library">
+    <header className="library-heading">
+      <div><h1>内容库</h1><p>{project?.name ?? "全部项目"}{articles.isSuccess && " · "+rows.length+" 篇稿件"}</p></div>
+      <div className="actions">
+        {topicId && collaboration.data?.enabled && <Link to={`/team?topic=${topicId}`} className="link-button">项目协作与 GitHub</Link>}
+        <VoiceLibrary articles={rows} topicId={topicId}/>
+        {rows.length > 0 && create}
+      </div>
+    </header>
+    <QueryError error={topics.error || articles.error || collaboration.error}/>
+    {articles.isPending && <p role="status" className="library-loading">正在读取稿件…</p>}
+    {articles.isSuccess && (rows.length === 0 ?
+      <section className="library-welcome">
+        <div className="welcome-copy">
+          <h2>写下第一篇稿件</h2>
+          <p>{topics.isSuccess && !topics.data.length ? "先创建一个项目，集中保存你的稿件。" : "从一篇原稿开始，定稿后可生成不同平台的版本。"}</p>
+          {create}
+        </div>
+        <img className="welcome-photo" src={desk} alt=""/>
+      </section> :
+      <section className="library-list" aria-label="稿件列表">
+        <div className="library-toolbar">
+          <div role="group" aria-label="稿件状态" className="library-states">
+            {filters.map(([value, label]) =>
+              <button key={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{label}</button>)}
+          </div>
+          <Select value={platform} onValueChange={setPlatform}>
+            <SelectTrigger className="library-platform" aria-label="筛选平台"><ListFilter/><SelectValue/></SelectTrigger>
+            <SelectContent><SelectItem value="all">全部平台</SelectItem>
+              {platforms.map(key => <SelectItem key={key} value={key}>{platformNames[key] ?? key}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        {visible.length ? <ManuscriptTable groups={groupEditions(visible)} library/> :
+          <div className="library-no-results"><SearchX aria-hidden="true"/><h2>没有符合条件的稿件</h2>
+            <Button variant="outline" onClick={() => { setKind("all"); setPlatform("all") }}>清除筛选</Button></div>}
+      </section>)}
   </section>
 }

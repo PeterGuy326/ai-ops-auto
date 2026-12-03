@@ -5,7 +5,8 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -59,6 +60,7 @@ def create_account(session: Session, data: AccountIn) -> AccountOut:
 
     a = Account(
         platform=data.platform,
+        platform_identifier=(data.platform_identifier or "").strip() or None,
         nickname=data.nickname,
         profile=profile,
         topic_id=data.topic_id,
@@ -71,9 +73,30 @@ def create_account(session: Session, data: AccountIn) -> AccountOut:
     return _to_out(a)
 
 
+def assign_project(session: Session, account_id: int, topic_id: int | None, *, unassigned_only=False) -> Account:
+    account = session.get(Account, account_id, with_for_update=True, populate_existing=True)
+    if account is None or (unassigned_only and account.topic_id is not None):
+        raise ValueError("账号已归属或不存在")
+    if account.topic_id == topic_id:
+        return account
+    if topic_id is not None and session.get(Topic, topic_id) is None:
+        raise ValueError(f"topic {topic_id} 不存在")
+    running = select(PublishJob.id).where(
+        PublishJob.account_id == account_id, PublishJob.status == JobStatus.RUNNING,
+    ).exists()
+    changed = session.execute(update(Account).where(
+        Account.id == account_id, Account.topic_id == account.topic_id, ~running,
+    ).values(topic_id=topic_id).execution_options(synchronize_session="fetch"))
+    if changed.rowcount != 1:
+        raise ValueError("账号归属已变化或有正在执行的发布任务，请稍后重试")
+    return account
+
+
 def update_account(session: Session, account_id: int, data) -> AccountOut:
     """PATCH /accounts/{id}：部分更新（含覆盖加密凭证）。"""
-    a = session.get(Account, account_id)
+    # -1 clears the binding; omitted topic_id leaves it alone.
+    a = (assign_project(session, account_id, None if data.topic_id == -1 else data.topic_id)
+         if data.topic_id is not None else session.get(Account, account_id))
     if a is None:
         raise ValueError(f"account {account_id} not found")
 
@@ -83,14 +106,6 @@ def update_account(session: Session, account_id: int, data) -> AccountOut:
         a.daily_quota = data.daily_quota
     if data.credential_plain is not None:
         a.encrypted_credential = get_store().encrypt(data.credential_plain)
-    if data.topic_id is not None:
-        # -1 作哨兵：清空绑定（None 表示"不变"，所以用 -1 显式 unset）
-        if data.topic_id == -1:
-            a.topic_id = None
-        else:
-            if session.get(Topic, data.topic_id) is None:
-                raise ValueError(f"topic {data.topic_id} 不存在")
-            a.topic_id = data.topic_id
 
     profile = dict(a.profile or {})
     if data.tags is not None:
@@ -126,13 +141,13 @@ def update_account(session: Session, account_id: int, data) -> AccountOut:
 
 
 def delete_account(session: Session, account_id: int) -> bool:
-    a = session.get(Account, account_id)
-    if a is None:
-        return False
-    if session.query(PublishJob.id).filter(PublishJob.account_id == account_id).first():
-        raise ValueError("账号已有发布记录，不能删除；请停用或归档账号")
-    session.delete(a)
-    return True
+    # Execute here so that foreign key conflicts reach the caller before it
+    # reports success. This covers concurrent jobs, exports and inbox transfers.
+    try:
+        result = session.execute(delete(Account).where(Account.id == account_id))
+    except IntegrityError as exc:
+        raise ValueError("账号已有发布记录（含待执行的排期）、导出记录或素材交付记录，需保留此账号以便查阅。") from exc
+    return result.rowcount == 1
 
 
 def list_accounts(session: Session, platform=None, by_topic: int | None = None) -> list[AccountOut]:
@@ -273,6 +288,8 @@ def _to_out(a: Account) -> AccountOut:
     from .health_monitor import get_ban_probe_at
 
     profile = dict(a.profile or {})
+    if a.platform_identifier:
+        profile["platform_identifier"] = a.platform_identifier
     # Legacy databases may contain secrets in profile. Keep runtime compatibility
     # internally, but never project common credential fields back through the API.
     sensitive_fragments = ("password", "passwd", "secret", "token", "cookie", "credential", "api_key")

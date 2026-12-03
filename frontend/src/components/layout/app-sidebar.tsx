@@ -1,78 +1,54 @@
-import { Link, useLocation } from "react-router-dom";
-import {
-  LayoutDashboard,
-  Radio,
-  BookOpen,
-  FileText,
-  Users,
-  ListChecks,
-  Rocket,
-  Compass,
-} from "lucide-react";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-} from "@/components/ui/sidebar";
+import { Link, useLocation, useNavigate } from "react-router-dom"
+import { CalendarDays, ClipboardCheck, FileClock, Files, House, Monitor, Settings, Users, Wrench } from "lucide-react"
+import { useQuery } from "@tanstack/react-query"
+import { api, type Topic } from "@/lib/api"
 
-const NAV = [
-  { title: "总览", url: "/dashboard", icon: LayoutDashboard },
-  // 专题作为一等公民：置顶在"账号"/"文章"之前
-  { title: "科技热点", url: "/news", icon: Radio },
-  { title: "内容路线", url: "/line", icon: Compass },
-  { title: "AI 商业本体论", url: "/team", icon: BookOpen },
-  { title: "专题", url: "/topics", icon: BookOpen },
-  { title: "账号", url: "/accounts", icon: Users },
-  { title: "文章", url: "/articles", icon: FileText },
-  { title: "任务", url: "/jobs", icon: ListChecks },
-];
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger } from "@/components/ui/select"
 
-export function AppSidebar() {
-  const { pathname } = useLocation();
+const navigation = [
+  { path: "/workspace", label: "工作台", icon: House },
+  { path: "/accounts", label: "账号管理", icon: Users },
+  { path: "/articles", label: "内容库", icon: Files },
+  { path: "/calendar", label: "发布日历", icon: CalendarDays },
+  { path: "/reviews", label: "发布审核", icon: ClipboardCheck },
+  { path: "/jobs", label: "发布记录", icon: FileClock },
+  { path: "/tools", label: "运营工具", icon: Wrench },
+  { path: "/settings", label: "项目设置", icon: Settings },
+]
 
-  return (
-    <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <div className="flex items-center gap-2 px-2 py-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <Rocket className="size-4" />
-          </div>
-          <div className="flex flex-col text-sm leading-tight">
-            <span className="font-semibold">ai-ops-auto</span>
-            <span className="text-xs text-muted-foreground">运营自动化</span>
-          </div>
-        </div>
-      </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>管理</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {NAV.map((item) => {
-                const isActive =
-                  pathname === item.url ||
-                  (item.url !== "/" && pathname.startsWith(item.url + "/"));
-                return (
-                  <SidebarMenuItem key={item.url}>
-                    <SidebarMenuButton asChild isActive={isActive}>
-                      <Link to={item.url}>
-                        <item.icon />
-                        <span>{item.title}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      </SidebarContent>
-    </Sidebar>
-  );
+export function AppSidebar({ topics, project, close }: { topics: Topic[]; project?: Topic; close?: () => void }) {
+  const { pathname, search } = useLocation()
+  const navigate = useNavigate()
+  const plans = useQuery({queryKey:["project-plans",project?.id],queryFn:()=>api.projectPlans(project!.id),enabled:!!project})
+  const pending = plans.data?.filter(p=>p.state==="approval_pending").length ?? 0
+  const active = new URLSearchParams(search).has("review") ? "/reviews" : navigation.find(n => pathname.split("/")[1] === n.path.slice(1))?.path ?? "/tools"
+  function switchProject(target: string) {
+    if (target === "new") {
+      navigate("/settings")
+    } else if (target === "all") {
+      navigate(["/accounts", "/articles", "/jobs"].includes(pathname) ? pathname : "/articles")
+    } else {
+      const page = navigation.some(item => item.path === pathname) ? pathname : "/workspace"
+      navigate(page + "?topic=" + target)
+    }
+    close?.()
+  }
+
+  return <>
+    <Link className="wordmark" to={"/workspace" + (project ? "?topic="+project.id : "")} onClick={close}><span className="mark" aria-hidden="true"><i/><i/><i/></span>创作工作台</Link>
+    <Select value={project ? String(project.id) : ""} onValueChange={switchProject}>
+      <SelectTrigger className="project-picker" aria-label={"切换创作项目，" + (project?.name ?? "选择项目")}>
+        <span className="monogram" aria-hidden="true">{project?.name.slice(0, 1) || "项"}</span>
+        <span className="project-name">{project?.name ?? "选择项目"}</span>
+      </SelectTrigger>
+      <SelectContent align="start" className="project-options">
+        {topics.map(topic => <SelectItem key={topic.id} value={String(topic.id)}>{topic.name}</SelectItem>)}
+        {topics.length > 0 && <SelectSeparator/>}
+        <SelectItem value="all">全部项目</SelectItem>
+        <SelectItem value="new">＋ 创建项目</SelectItem>
+      </SelectContent>
+    </Select>
+    <nav aria-label="主导航">{navigation.map(n=><Link key={n.path} className="nav-item" data-view={n.path.slice(1)} aria-current={active===n.path ? "page" : undefined} to={n.path+(project ? "?topic="+project.id : "")} onClick={close}><n.icon/>{n.label}{n.path==="/reviews" && pending>0 && <span className="count">{pending}</span>}</Link>)}</nav>
+    <div className="local-status"><Monitor/><div>创作工作区<small>{project?.name ?? "项目管理"}</small></div></div>
+  </>
 }

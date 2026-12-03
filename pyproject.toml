@@ -39,13 +39,17 @@ dependencies = [
     # Windows Python does not ship an IANA timezone database; scheduler doctor
     # must still be able to resolve the default Asia/Shanghai zone.
     "tzdata>=2024.1; platform_system == 'Windows'",
+    "pywin32>=309; sys_platform == 'win32'",
     # 浏览器自动化（主流，微软官方维护）
     # 默认走 playwright + 本地 Chrome channel，足以覆盖知乎/头条/公众号
     "playwright>=1.45",
     # Markdown → HTML；知乎 v1 exact renderer 的审批摘要绑定该精确版本。
     "markdown==3.10.3",
+    # Parse authored Markdown image destinations while preserving the source text.
+    "markdown-it-py>=3,<5",
     # 图片反指纹处理（asset_processor：EXIF/微裁剪/微旋转/调色）
     "Pillow>=10",
+    "PyYAML>=6",
     # FastAPI Jinja2Templates 渲染 /ui/* 页面（api/main.py 直接 import）
     "jinja2>=3",
 ]

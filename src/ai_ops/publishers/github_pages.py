@@ -557,6 +557,13 @@ class _RepositoryFiles:
             os.close(parent)
 
 
+def _repository_files(repo: Path) -> _RepositoryFiles:
+    if os.name == "nt":
+        from .windows_repository import WindowsRepositoryFiles
+        return WindowsRepositoryFiles(repo)
+    return _RepositoryFiles(repo)
+
+
 class _RepositoryLockTimeout(TimeoutError):
     pass
 
@@ -706,15 +713,16 @@ def _stage_verified_executable(
 
     runtime = tempfile.TemporaryDirectory(prefix="ai-ops-gh-binary-")
     root = Path(runtime.name)
-    destination = root / "gh"
-    source_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    destination = root / ("gh.exe" if os.name == "nt" else "gh")
+    source_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     source_flags |= getattr(os, "O_NOFOLLOW", 0)
-    destination_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    destination_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     destination_flags |= getattr(os, "O_CLOEXEC", 0)
     digest = hashlib.sha256()
     copied = 0
     try:
-        os.chmod(root, 0o700)
+        from ..core.private_files import protect_private_path
+        protect_private_path(root, directory=True)
         source_fd = os.open(source, source_flags)
         try:
             before = os.fstat(source_fd)
@@ -744,7 +752,10 @@ def _stage_verified_executable(
                     after.st_mtime_ns,
                 ) != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
                     raise OSError("executable changed while being copied")
-                os.fchmod(destination_fd, 0o500)
+                if os.name == "posix":
+                    os.fchmod(destination_fd, 0o500)
+                else:
+                    destination.chmod(0o500)
                 os.fsync(destination_fd)
             finally:
                 os.close(destination_fd)
@@ -759,7 +770,7 @@ def _stage_verified_executable(
 def _verified_executable_digest(path: Path) -> str | None:
     """Hash one no-follow regular executable and reject concurrent mutation."""
 
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
@@ -1109,7 +1120,7 @@ class GitHubPagesPublisher(PublisherBase):
 
         created_paths: list[_RepositoryLeaf] = []
         try:
-            with _RepositoryFiles(repo) as repository_files:
+            with _repository_files(repo) as repository_files:
                 created_paths.append(
                     repository_files.create_bytes(post_relative.as_posix(), rendered_bytes)
                 )
@@ -1559,7 +1570,8 @@ class GitHubPagesPublisher(PublisherBase):
             else images_relative.parts
         )
         encoded_web_path = "/".join(quote(part, safe="") for part in web_parts)
-        web_prefix = f"/{encoded_web_path}" if encoded_web_path else ""
+        site_root = urlsplit(settings.github_pages_base_url).path.rstrip("/")
+        web_prefix = f"{site_root}/{encoded_web_path}" if encoded_web_path else site_root
         encoded_slug = quote(slug, safe="")
         asset_root: Path | None = None
         total_bytes = 0
@@ -1718,7 +1730,7 @@ class GitHubPagesPublisher(PublisherBase):
                 categories=_yaml_list(categories),
                 extra_fields=self._extra_frontmatter(content),
             )
-            + body
+            + body.replace("\r\n", "\n")
         )
 
     @staticmethod
@@ -1811,7 +1823,7 @@ class GitHubPagesPublisher(PublisherBase):
     def _remove_created_paths(paths: list[_RepositoryLeaf], repo: Path) -> None:
         """Remove only files this invocation created; never reset user git state."""
         try:
-            with _RepositoryFiles(repo) as repository_files:
+            with _repository_files(repo) as repository_files:
                 for approved in reversed(paths):
                     try:
                         repository_files.unlink_approved(approved)
@@ -1875,7 +1887,7 @@ class GitHubPagesPublisher(PublisherBase):
         """Capture only paths this invocation is authorized to mutate."""
         snapshots: list[_RollbackPath] = []
         seen: set[str] = set()
-        with _RepositoryFiles(repo) as repository_files:
+        with _repository_files(repo) as repository_files:
             for raw_path in paths:
                 path = Path(os.path.abspath(raw_path))
                 relative = repository_files.relative_path(path)
@@ -1918,7 +1930,7 @@ class GitHubPagesPublisher(PublisherBase):
         created_artifacts: dict[str, _RepositoryLeaf] | None = None,
     ) -> None:
         """Record the exact bytes written by this invocation before build/git."""
-        with _RepositoryFiles(repo) as repository_files:
+        with _repository_files(repo) as repository_files:
             for snapshot in paths:
                 digest, size, mode, captured = cls._artifact_fingerprint(
                     repository_files,
@@ -1940,7 +1952,7 @@ class GitHubPagesPublisher(PublisherBase):
         """Detect build hooks or lock-ignoring writers before staging."""
 
         try:
-            repository_files = _RepositoryFiles(repo)
+            repository_files = _repository_files(repo)
         except OSError as exc:
             return f"无法安全打开博客仓库: {type(exc).__name__}"
         with repository_files:
@@ -2036,7 +2048,7 @@ class GitHubPagesPublisher(PublisherBase):
             return _RollbackResult(False, "HEAD 已变化，可能已生成本地 commit，未执行文件恢复")
 
         try:
-            repository_files = _RepositoryFiles(repo)
+            repository_files = _repository_files(repo)
         except OSError as exc:
             return _RollbackResult(False, f"无法安全打开博客仓库: {type(exc).__name__}")
         with repository_files:
@@ -2625,6 +2637,12 @@ class GitHubPagesPublisher(PublisherBase):
         timeout_seconds: int,
         env: dict[str, str],
     ) -> _CommandResult:
+        if os.name == "nt" and argv[0] in _BUILD_TOOLS:
+            # npm installs npx/pnpm as .cmd shims on Windows.
+            executable = shutil.which(argv[0])
+            if executable is None:
+                return _CommandResult(started=False, error="build tool not found")
+            argv = [executable, *argv[1:]]
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,

@@ -728,9 +728,9 @@ class PerformanceReviewItem(_ContractModel):
 class PerformanceTotals(_ContractModel):
     jobs_reviewed: int = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS)
     jobs_with_metrics: int = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS)
-    likes: int = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
-    comments: int = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
-    shares: int = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
+    likes: int | None = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
+    comments: int | None = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
+    shares: int | None = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
     views: int = Field(ge=0, le=MAX_PERFORMANCE_REVIEW_JOBS * MAX_SIGNED_64)
 
     @model_validator(mode="after")

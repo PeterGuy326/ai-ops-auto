@@ -1,7 +1,8 @@
 import { GitHubAccountPanel } from "@/components/github-account"
 import { ArticleCover } from "@/components/article-cover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link } from "react-router-dom"
+import { Link, Navigate } from "react-router-dom"
+import { useTopicFilter } from "@/hooks/use-topic-filter"
 import { Button } from "@/components/ui/button"
 import { QueryError } from "@/components/query-error"
 import { api } from "@/lib/api"
@@ -14,21 +15,27 @@ const editions: Record<string, string> = { wechat: "公众号", zhihu: "知乎",
 const linkStyle = "text-sm font-medium underline underline-offset-4"
 
 export default function NewsTeam() {
+  const {topicId} = useTopicFilter()
   const client = useQueryClient()
-  const query = useQuery({ queryKey: ["news-team"], queryFn: api.newsTeam })
+  const query = useQuery({ queryKey: ["news-team",topicId], queryFn: () => topicId ? api.projectTeam(topicId) : api.newsTeam() })
   const sync = useMutation({
-    mutationFn: api.syncTeam,
-    onSuccess: data => {
-      client.setQueryData(["news-team"], data)
+    mutationFn: async () => {
+      if (topicId) await api.syncProjectHandoffs(topicId)
+      else await api.syncTeam()
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({queryKey:["news-team",topicId]})
       void client.invalidateQueries({ queryKey: ["topics"] })
     },
   })
   const team = query.data?.team
+  if (topicId && query.data && !team) return <Navigate replace to={`/news?topic=${topicId}&section=team`}/>
   return <section className="mx-auto max-w-5xl space-y-6">
     <header className="flex flex-wrap items-center justify-between gap-4">
       <div><h1 className="text-2xl font-semibold tracking-tight">{team?.name ?? "AI 商业本体论"}</h1>
         {team && <p className="mt-1 text-sm text-muted-foreground">最近同步 Orca 交接 · {new Date(team.synced_at).toLocaleString("zh-CN")}</p>}
       </div>
+      {topicId && <Link className={linkStyle} to={`/news?topic=${topicId}&section=team`}>管理本项目的协作绑定</Link>}
       <Button variant="outline" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? "同步中…" : "同步 Orca 交接"}</Button>
     </header>
     <QueryError error={query.error || sync.error}/>

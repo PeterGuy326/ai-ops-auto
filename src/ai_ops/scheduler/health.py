@@ -150,12 +150,15 @@ def _probe_is_stale(session, account: Account, plan: _AccountProbePlan) -> bool:
     )
 
 
-async def check_all_accounts() -> dict:
+async def check_all_accounts(topic_id: int | None = None) -> dict:
     """全量健康检查。返回 {account_id: health}。"""
     results: dict[int, str] = {}
 
     with session_scope() as s:
-        account_ids = list(s.scalars(select(Account.id)).all())
+        query = select(Account.id)
+        if topic_id is not None:
+            query = query.where(Account.topic_id == topic_id)
+        account_ids = list(s.scalars(query).all())
 
     for account_id in account_ids:
         # Accounts are processed sequentially, so the concurrency check and
@@ -317,6 +320,7 @@ async def check_all_accounts() -> dict:
 
     return {
         "checked_at": datetime.utcnow().isoformat(),
+        "total": len(account_ids),
         "count": len(results),
         "results": results,
     }

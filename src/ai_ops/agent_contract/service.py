@@ -7,9 +7,11 @@ drift between entry points.
 
 from __future__ import annotations
 
+from ..content.manager import cancel_editorial_plans, is_personal_edition
+
 import asyncio
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -336,9 +338,19 @@ class AgentControlPlane:
         response_type: type[ResponseT],
         action: Callable[[Session], ResponseT],
         response_status_code: int = 200,
+        authorize_replay: Callable[[Session, ResponseT], None] | None = None,
     ) -> ResponseT:
         key = self._validate_idempotency_key(idempotency_key)
         request_digest = canonical_sha256(self._operation_payload(operation, request))
+
+        def replay(session, existing):
+            response = self._load_operation_response(
+                existing, request_digest=request_digest, response_type=response_type
+            )
+            if authorize_replay is not None:
+                authorize_replay(session, response)
+            return response
+
         try:
             with self._session() as session:
                 existing = self._find_operation(
@@ -348,11 +360,7 @@ class AgentControlPlane:
                     idempotency_key=key,
                 )
                 if existing is not None:
-                    return self._load_operation_response(
-                        existing,
-                        request_digest=request_digest,
-                        response_type=response_type,
-                    )
+                    return replay(session, existing)
 
                 ledger = AgentOperation(
                     principal_id=principal.principal_id,
@@ -389,11 +397,13 @@ class AgentControlPlane:
                         "The operation could not acquire its idempotency key",
                         status_code=409,
                     ) from None
-                return self._load_operation_response(
-                    existing,
-                    request_digest=request_digest,
-                    response_type=response_type,
-                )
+                return replay(session, existing)
+
+    @staticmethod
+    def _require_article_project(session, article_id, project_id):
+        current = session.scalar(select(Article.topic_id).where(Article.id == article_id))
+        if current != project_id:
+            raise AgentContractError("draft_not_found", "本项目没有这篇稿件", status_code=404)
 
     @staticmethod
     def _asset_contract_error(error: AssetVaultError) -> AgentContractError:
@@ -431,6 +441,13 @@ class AgentControlPlane:
         """Persist content and assets in DRAFT without external side effects."""
 
         self._require_scope(principal, SCOPE_CONTENT_STAGE)
+        project_id = getattr(principal, "project_id", None)
+        if project_id is not None:
+            if request.topic_id != project_id:
+                raise AgentContractError("project_scope_denied", "此连接未获授权访问该项目", status_code=403)
+            if (request.assets or request.extra or not request.body.strip()
+                    or request.content_type.value not in ("long_article", "image_text")):
+                raise AgentContractError("invalid_draft", "创作连接仅能保存带完整正文的图文稿", status_code=422)
 
         def action(session: Session) -> StageContentResponse:
             if session.get(Topic, request.topic_id) is None:
@@ -515,6 +532,8 @@ class AgentControlPlane:
             response_type=StageContentResponse,
             action=action,
             response_status_code=201,
+            authorize_replay=(lambda db, result: self._require_article_project(db, result.content_id, project_id))
+            if project_id is not None else None,
         )
 
     @staticmethod
@@ -665,7 +684,12 @@ class AgentControlPlane:
 
         targets: list[PublicationTarget] = []
         renderer_bindings: dict[Platform, RendererBinding] = {}
+        personal = is_personal_edition(session, article.id)
         for account in accounts:
+            if account.topic_id != article.topic_id and (
+                account.topic_id is not None or personal
+            ):
+                raise AgentContractError("target_project_mismatch", "发布账号不属于稿件所在项目", status_code=409)
             platform = Platform(account.platform)
             if platform not in allowed_platforms:
                 raise AgentContractError(
@@ -674,7 +698,7 @@ class AgentControlPlane:
                     status_code=409,
                 )
             health = AccountHealth(account.health)
-            if health not in _RUNNABLE_ACCOUNT_HEALTH:
+            if health not in _RUNNABLE_ACCOUNT_HEALTH or (personal and health != AccountHealth.HEALTHY):
                 raise AgentContractError(
                     "target_account_unavailable",
                     "A requested account is not currently eligible for publishing",
@@ -748,6 +772,15 @@ class AgentControlPlane:
                     "Only DRAFT content can be planned",
                     status_code=409,
                 )
+            if is_personal_edition(session, article.id):
+                # Serialize replacement plans with draft edits and the scheduler's article claim.
+                claimed = session.execute(update(Article).where(
+                    Article.id == article.id, Article.status == ArticleStatus.DRAFT,
+                    Article.updated_at == article.updated_at,
+                ).values(updated_at=Article.updated_at))
+                if claimed.rowcount != 1:
+                    raise AgentContractError("content_changed", "Please reload the current draft", status_code=409)
+                cancel_editorial_plans(session, article.id)
             snapshot = self._article_snapshot(article)
             targets = self._resolve_targets(
                 session,
@@ -838,6 +871,7 @@ class AgentControlPlane:
             session,
             targets,
             require_runnable=require_runnable_targets,
+            personal=is_personal_edition(session, plan.article_id),
         )
         return _VerifiedPlan(
             content_digest=content_hash,
@@ -1240,6 +1274,7 @@ class AgentControlPlane:
         targets: list[PublicationTarget],
         *,
         require_runnable: bool,
+        personal: bool,
     ) -> dict[int, Account]:
         expected_ids = {target.account_id for target in targets}
         if not targets or len(expected_ids) != len(targets):
@@ -1292,7 +1327,10 @@ class AgentControlPlane:
                         "An approved external account identity changed after approval",
                         status_code=409,
                     )
-            if require_runnable and AccountHealth(account.health) not in _RUNNABLE_ACCOUNT_HEALTH:
+            if require_runnable and (
+                AccountHealth(account.health) not in _RUNNABLE_ACCOUNT_HEALTH
+                or personal and AccountHealth(account.health) != AccountHealth.HEALTHY
+            ):
                 raise AgentContractError(
                     "target_account_unavailable",
                     "An approved target account is no longer eligible",
@@ -1678,8 +1716,9 @@ class AgentControlPlane:
         idempotency_key: str,
         claim: _ExternalOperationClaim,
         response: BaseModel,
+        db: Session | None = None,
     ) -> None:
-        with self._session() as session:
+        with (nullcontext(db) if db is not None else self._session()) as session:
             finished_at = datetime.utcnow()
             finalized = session.execute(
                 update(AgentOperation)
@@ -1919,12 +1958,17 @@ class AgentControlPlane:
                 for job in jobs
             ]
             snapshots = [item.metrics for item in items if item.metrics is not None]
+
+            def observed_total(field):
+                values = [getattr(item, field) for item in snapshots]
+                return sum(values) if None not in values else None
+
             totals = PerformanceTotals(
                 jobs_reviewed=len(items),
                 jobs_with_metrics=len(snapshots),
-                likes=sum(item.likes or 0 for item in snapshots),
-                comments=sum(item.comments or 0 for item in snapshots),
-                shares=sum(item.shares or 0 for item in snapshots),
+                likes=observed_total("likes"),
+                comments=observed_total("comments"),
+                shares=observed_total("shares"),
                 views=sum(item.views or 0 for item in snapshots),
             )
             missing = len(items) - len(snapshots)

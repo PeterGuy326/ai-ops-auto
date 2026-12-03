@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -91,7 +92,7 @@ def test_build_stage1_argv():
     argv = c._build_stage1_argv("/tmp/a.mp4", Path("/tmp/out"))
     assert "--stage" in argv and argv[argv.index("--stage") + 1] == "1"
     assert "--file" in argv and argv[argv.index("--file") + 1] == "/tmp/a.mp4"
-    assert "--output_dir" in argv and argv[argv.index("--output_dir") + 1] == "/tmp/out"
+    assert "--output_dir" in argv and argv[argv.index("--output_dir") + 1] == str(Path("/tmp/out"))
 
 
 def test_build_stage2_argv_with_dest_text():
@@ -102,7 +103,7 @@ def test_build_stage2_argv_with_dest_text():
     assert argv[argv.index("--dest_text") + 1] == "乡村振兴"
     assert argv[argv.index("--start_ost") + 1] == "100"
     assert argv[argv.index("--end_ost") + 1] == "200"
-    assert argv[argv.index("--output_file") + 1] == "/tmp/out/clip_001.mp4"
+    assert argv[argv.index("--output_file") + 1] == str(Path("/tmp/out/clip_001.mp4"))
 
 
 def test_build_stage2_argv_without_dest_text_omits_flag():
@@ -247,7 +248,7 @@ async def test_run_passes_minimal_funclip_venv_environment(tmp_path, monkeypatch
     assert child_env is not None
     assert child_env["CUDA_VISIBLE_DEVICES"] == "3"
     assert child_env["VIRTUAL_ENV"] == str(venv_root)
-    assert child_env["PATH"].split(":", 1)[0] == str(python.parent)
+    assert child_env["PATH"].split(os.pathsep, 1)[0] == str(python.parent)
     assert "OPENAI_API_KEY" not in child_env
     assert captured["kwargs"]["stdin"] is mod.asyncio.subprocess.DEVNULL
 

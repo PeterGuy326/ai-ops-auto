@@ -1,6 +1,7 @@
 // 全局顶部专题切换器 — sticky header 右上角下拉。
 // 选中后通过 useTopicFilter() 写入 URL `?topic=X`，所有列表页响应。
 
+import { useLocation, useNavigate } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import { BookOpen } from "lucide-react"
 import { api } from "@/lib/api"
@@ -17,6 +18,8 @@ import { categoryLabel } from "@/lib/topic-utils"
 const ALL_VALUE = "__all__"
 
 export function TopicSwitcher() {
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
   const { topicId, setTopicId } = useTopicFilter()
   const { data } = useQuery({ queryKey: ["topics"], queryFn: () => api.topics() })
   const topics = data ?? []
@@ -26,7 +29,12 @@ export function TopicSwitcher() {
   return (
     <Select
       value={value}
-      onValueChange={(v) => setTopicId(v === ALL_VALUE ? null : Number(v))}
+      onValueChange={v => {
+        const next = v === ALL_VALUE ? null : Number(v)
+        if (/^\/(articles|topics)\/\d+$/.test(pathname) || ["/dashboard", "/news", "/line", "/team"].includes(pathname)) {
+          navigate("/workspace" + (next ? "?topic=" + next : ""))
+        } else setTopicId(next)
+      }}
     >
       <SelectTrigger
         size="sm"

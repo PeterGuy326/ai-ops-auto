@@ -122,6 +122,39 @@ def _plugin_metrics_registry(publisher_type: type[PublisherBase]) -> PublisherRe
     return registry
 
 
+def test_partial_official_work_can_complete_window_without_synthetic_engagement(
+    production_session_in_memory, monkeypatch,
+):
+    from datetime import timedelta
+    import httpx
+    from ai_ops.core.models import MetricsCollectionTask
+    from ai_ops.publishers.youtube_cli import YoutubeUploaderPublisher
+    from ai_ops.scheduler import metrics as worker
+
+    factory = production_session_in_memory
+    job_id = _seed_job(factory, publisher_kind=PublisherKind.YOUTUBE_UPLOADER.value, status=JobStatus.SUCCESS)
+    with factory.begin() as db:
+        job = db.get(PublishJob, job_id)
+        job.platform, job.platform_post_id = Platform.YOUTUBE, "test-work"
+        db.get(Account, job.account_id).platform = Platform.YOUTUBE
+        job.finished_at = datetime.utcnow()-timedelta(hours=1, seconds=1)
+        task = worker.ensure_metrics_collection_tasks(db, job_id, anchor=job.finished_at)[0]
+        task_id = task.id
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json={
+        "items":[{"id":"test-work","statistics":{"viewCount":"0"}}]
+    }))
+    registry = PublisherRegistry()
+    registry.register(Platform.YOUTUBE, lambda: YoutubeUploaderPublisher(transport=transport))
+    monkeypatch.setattr(worker,"default_registry",registry)
+    monkeypatch.setattr(worker,"get_credential",lambda *args: {"youtube_data_api_key":"read-only"})
+    result = asyncio.run(worker.run_metrics_collection_task(task_id))
+    assert result["views"] == 0 and result["shares"] is None
+    with factory.begin() as db:
+        saved = db.query(Metrics).filter_by(collection_task_id=task_id).one()
+        assert (saved.views, saved.likes, saved.comments, saved.shares) == (0,None,None,None)
+        assert db.get(MetricsCollectionTask, task_id).status == "succeeded"
+
+
 class _CliWithoutMetrics(PublisherBase):
     platform = Platform.ZHIHU
     kind = PublisherKind.ZHIHU_CLI

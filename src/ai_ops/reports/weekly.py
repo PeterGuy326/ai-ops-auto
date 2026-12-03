@@ -117,10 +117,8 @@ def build_weekly_report(s: Session, year: int, week: int) -> str:
 
     # 聚合
     total_views = sum((latest[j.id].views if j.id in latest else 0) for j in jobs)
-    total_engagement = sum(
-        (latest[j.id].likes + latest[j.id].comments + latest[j.id].shares
-         if j.id in latest else 0) for j in jobs
-    )
+    totals = [latest[j.id].engagement for j in jobs if j.id in latest]
+    total_engagement = sum(totals) if None not in totals else "部分互动指标不可用"
     n_articles = len(art_ids)
     n_accounts = len(acct_ids)
 
@@ -138,7 +136,10 @@ def build_weekly_report(s: Session, year: int, week: int) -> str:
         topic_stats[tid]["posts"] += 1
         if m:
             topic_stats[tid]["views"] += m.views or 0
-            topic_stats[tid]["eng"] += (m.likes or 0) + (m.comments or 0) + (m.shares or 0)
+            if m.engagement is None:
+                topic_stats[tid]["eng"] = None
+            elif topic_stats[tid]["eng"] is not None:
+                topic_stats[tid]["eng"] += m.engagement
 
     def _cpm(views: int, posts: int) -> float:
         # CPM 这里简化为"每千次曝光的发布投入"——posts 当成 1k 单位即可（数字稳）
@@ -155,19 +156,19 @@ def build_weekly_report(s: Session, year: int, week: int) -> str:
             "views": st["views"],
             "eng": st["eng"],
             "cpm": _cpm(st["views"], st["posts"]),
-            "rate": _rate(st["eng"], st["views"]),
+            "rate": _rate(st["eng"], st["views"]) if st["eng"] is not None else None,
         })
-    topic_roi.sort(key=lambda r: (-r["rate"], -r["views"]))
+    topic_roi.sort(key=lambda r: (r["rate"] is None, -(r["rate"] or 0), -r["views"]))
 
     # 爆款 TOP3（按互动率）
     def _job_rate(j: PublishJob) -> float:
         m = latest.get(j.id)
         if not m:
             return 0.0
-        eng = (m.likes or 0) + (m.comments or 0) + (m.shares or 0)
-        return eng / max(m.views or 0, 1)
+        return m.engagement / max(m.views, 1) if m.engagement is not None else 0.0
 
-    top3 = sorted(jobs, key=_job_rate, reverse=True)[:3]
+    comparable_jobs = [j for j in jobs if j.id in latest and latest[j.id].engagement is not None]
+    top3 = sorted(comparable_jobs, key=_job_rate, reverse=True)[:3]
 
     # 账号矩阵表现（按 互动率 排）
     acct_stats: dict[int, dict] = defaultdict(
@@ -178,9 +179,12 @@ def build_weekly_report(s: Session, year: int, week: int) -> str:
         acct_stats[j.account_id]["posts"] += 1
         if m:
             acct_stats[j.account_id]["views"] += m.views or 0
-            acct_stats[j.account_id]["eng"] += (m.likes or 0) + (m.comments or 0) + (m.shares or 0)
+            if m.engagement is None:
+                acct_stats[j.account_id]["eng"] = None
+            elif acct_stats[j.account_id]["eng"] is not None:
+                acct_stats[j.account_id]["eng"] += m.engagement
     acct_ranked = sorted(
-        acct_stats.items(),
+        ((k, v) for k, v in acct_stats.items() if v["eng"] is not None),
         key=lambda kv: (kv[1]["eng"] / max(kv[1]["views"], 1)),
         reverse=True,
     )
@@ -232,7 +236,7 @@ def build_weekly_report(s: Session, year: int, week: int) -> str:
         for i, r in enumerate(topic_roi, 1):
             lines.append(
                 f"{i}. {r['name']}：posts={r['posts']}, views={r['views']}, "
-                f"CPM {r['cpm']}, 互动率 {r['rate']}%"
+                f"CPM {r['cpm']}, 互动率 {str(r['rate']) + '%' if r['rate'] is not None else '—'}"
             )
     else:
         lines.append("- （本周无发布）")
@@ -269,7 +273,7 @@ def build_weekly_report(s: Session, year: int, week: int) -> str:
             f"（posts={bot_st['posts']}, 互动={bot_st['eng']}，建议人设 review）"
         )
     else:
-        lines.append("- （本周无发布）")
+        lines.append("- （暂无可比较的账号互动数据）")
     lines.append("")
 
     # 7) product_features 热度

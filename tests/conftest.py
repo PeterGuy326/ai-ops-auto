@@ -27,6 +27,72 @@ if _src.exists() and str(_src) not in sys.path:
 
 
 @pytest.fixture
+def deny_file_reads(monkeypatch):
+    def deny(*paths):
+        original_open = Path.open
+
+        def checked_open(path, *args, **kwargs):
+            if path in paths:
+                raise PermissionError("fixture file is unreadable")
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", checked_open)
+
+    return deny
+
+
+@pytest.fixture
+def entrypoint_bash():
+    import shutil
+    import subprocess
+
+    if os.name == "nt":
+        # Git Bash can invoke the project's native Windows venv.
+        git = shutil.which("git")
+        if git:
+            exec_path = Path(subprocess.check_output([git, "--exec-path"], text=True).strip())
+            for parent in exec_path.parents:
+                candidate = parent / "bin" / "bash.exe"
+                if candidate.is_file():
+                    return str(candidate)
+        pytest.skip("Git Bash is required to exercise a shell entrypoint with Windows executables")
+    return shutil.which("bash") or "bash"
+
+
+@pytest.fixture
+def replace_vault_bytes():
+    def replace(path, payload):
+        if os.name == "nt":
+            from io import BytesIO
+            from ai_ops.agent_contract.windows_media import store_stream
+            replacement = store_stream(BytesIO(payload), path.suffix, vault_root=path.parents[3],
+                                       max_bytes=len(payload))
+            os.replace(replacement.vault_path, path)
+        else:
+            path.chmod(0o600)
+            path.write_bytes(payload)
+    return replace
+
+
+@pytest.fixture
+def assert_private_file():
+    def check(path, *, directory=False):
+        if os.name != "nt":
+            assert path.stat().st_mode & 0o777 == (0o700 if directory else 0o600)
+            return
+        import win32security as security
+        sd = security.GetFileSecurity(str(path), security.OWNER_SECURITY_INFORMATION |
+                                      security.DACL_SECURITY_INFORMATION)
+        assert sd.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED
+        acl = sd.GetSecurityDescriptorDacl()
+        assert acl.GetAceCount() == 1
+        (kind, _), mask, trustee = acl.GetAce(0)
+        assert kind == security.ACCESS_ALLOWED_ACE_TYPE and mask != 0
+        assert trustee == sd.GetSecurityDescriptorOwner()
+    return check
+
+
+@pytest.fixture
 def root_log_records():
     """Collect every record that reaches the root logger, as formatted text.
 

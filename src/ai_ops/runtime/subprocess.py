@@ -77,7 +77,23 @@ async def stop_process_group(
     *,
     grace_seconds: float = 3.0,
 ) -> None:
-    """Terminate and reap a subprocess plus descendants in its POSIX session."""
+    """Terminate a running process tree and drain the inherited output pipes."""
+    if os.name == "nt" and isinstance(proc, asyncio.subprocess.Process) and proc.returncode is None:
+        import subprocess
+        from pathlib import Path
+        import win32api
+
+        # The venv launcher and CLI wrappers can own another process holding
+        # the pipe. Terminate the tree while the parent still identifies it.
+        taskkill = Path(win32api.GetSystemDirectory()) / "taskkill.exe"
+        try:
+            await asyncio.to_thread(
+                subprocess.run, [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     process_group_id = proc.pid if os.name == "posix" and proc.pid else None
 
     async def drain(timeout: float) -> bool:

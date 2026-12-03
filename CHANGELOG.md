@@ -10,6 +10,25 @@ once release automation is established.
 
 ### Added
 
+- The technology news desk can add public HTTPS RSS and Atom feeds and pause or resume them
+  from the browser. The desk and CLI share subscription state and collected stories.
+- Creator projects now own their subscriptions, editorial decisions and team bindings.
+  Editors can choose a story angle, edit its opening and save the resulting full manuscript.
+- Project writing settings support reusable templates, per-project reviews and a default voice.
+  A local Codex session can analyze selected works, run blind writing trials and show recurring
+  edits from the author's finalized manuscripts.
+- Project-scoped MCP connections let a creator's own agent read writing context, find drafts,
+  save full articles and propose edits for review in the web editor. Connections can be revoked.
+- Publication comparisons can feed the project topic pool. Final manuscripts can be exported
+  as video, podcast or blog packages with source revision and asset information.
+- The workspace links to drafts awaiting final edits, active approvals and unresolved receipts.
+  Project settings can preview unsaved rules and a selected voice on a sample passage.
+- Creator MCP supports opt-in Streamable HTTP, separately authorized workspace-model tools
+  for drafting and editing, and project-level pilot statistics.
+- Final manuscripts can produce videos with covers and podcast audio using project media.
+  Windows can stage browser-uploaded media for independently reviewed publication jobs.
+- Video observations preserve missing counters and support attributed manual readings.
+  TikTok inbox delivery tracks a video upload separately from public publication.
 - Agent-native, China-first Creator Ops Control Plane positioning, getting-started guide,
   evidence-based platform capability matrix, and public roadmap.
 - Apache-2.0 license, security policy, contribution guide, issue/PR templates, and CI gates.

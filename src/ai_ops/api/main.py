@@ -15,7 +15,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.exc import IntegrityError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from ..accounts import manager as account_mgr
@@ -36,9 +37,8 @@ from .auth import (
     verify_ui_csrf,
 )
 from ..content import manager as content_mgr
-from ..core.db import SessionLocal
 from ..core.enums import ArticleStatus, ContentType, JobStatus, Platform
-from ..core.models import Account, Article, Asset, PublishJob, Topic
+from ..core.models import Account, Article, Asset, EditionExport, PublishJob, Topic
 from ..core.schemas import (
     AccountIn,
     AccountOut,
@@ -54,6 +54,17 @@ from ..core.schemas import (
 )
 from ..scheduler.worker import execute_job
 from .agent_v1 import router as agent_v1_router
+from .creator_connections import router as creator_connections_router
+from .media_packages import router as media_packages_router
+from .tiktok_inbox import router as tiktok_inbox_router
+from .dependencies import get_session
+from .news_sources import check_project, router as news_sources_router
+from .personal_editorial import router as personal_editorial_router
+from .voice_studio import router as voice_studio_router
+from .publication_evidence import router as publication_evidence_router
+from .project_writing import router as project_writing_router
+from .remote_creator import creator_remote_lifespan, router as remote_creator_router
+from .story_angles import router as story_angles_router
 
 
 @asynccontextmanager
@@ -132,15 +143,37 @@ async def lifespan(app: FastAPI):
             _schema_result["to_rev"],
         )
 
+    # Persisted creator grants, like configured v1 principals, disable anonymous legacy admin.
+    if api_key_dev_mode():
+        from ..core.db import session_scope
+        from ..core.models import CreatorConnection
+        from ..config import settings
+        with session_scope() as db:
+            active = db.scalar(select(CreatorConnection.id).where(CreatorConnection.revoked_at.is_(None)).limit(1))
+        if active is not None:
+            settings.legacy_dev_auth_bypass = False
+            _schema_logger.warning("创作连接已启用；管理工作台需配置 API_KEY")
+
     # Web 进程只负责控制面。APScheduler、持久任务恢复和周期任务由
     # 唯一的 `ai-ops worker` 进程持有，避免 Gunicorn/Uvicorn 多 worker 重复注册。
-    yield
+    async with creator_remote_lifespan(app):
+        yield
     from ..content.wechat_archive import close_windows
     await close_windows()
 
 
 app = FastAPI(title="ai-ops-auto", version="0.1.0", lifespan=lifespan)
 app.include_router(agent_v1_router)
+app.include_router(creator_connections_router)
+app.include_router(remote_creator_router)
+app.include_router(media_packages_router)
+app.include_router(tiktok_inbox_router)
+app.include_router(news_sources_router)
+app.include_router(personal_editorial_router)
+app.include_router(voice_studio_router)
+app.include_router(publication_evidence_router)
+app.include_router(project_writing_router)
+app.include_router(story_angles_router)
 
 
 async def desktop_app(scope, receive, send):
@@ -175,7 +208,7 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
         path = request.scope.get("path", "")
         if path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
-            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news"}:
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
             request.state.admin_browser = True
             request.scope["path"] = "/" + resource
@@ -224,24 +257,15 @@ if _FRONTEND_DIST.exists():
     app.mount("/admin", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="admin")
 
 
-def get_session() -> Session:
-    s = SessionLocal()
-    try:
-        yield s
-        s.commit()
-    except Exception:
-        s.rollback()
-        raise
-    finally:
-        s.close()
-
-
 # ---------------- Topics ----------------
 
 
 @app.post("/topics", response_model=TopicOut, dependencies=[Depends(require_api_key)])
 def api_create_topic(data: TopicIn, s: Session = Depends(get_session)):
-    return content_mgr.create_topic(s, data)
+    try:
+        return content_mgr.create_topic(s, data)
+    except IntegrityError:
+        raise HTTPException(409, "项目名称已存在") from None
 
 
 @app.get("/topics", response_model=list[TopicStats], dependencies=[Depends(require_api_key)])
@@ -258,6 +282,8 @@ def api_list_topics(s: Session = Depends(get_session)):
 def api_update_topic(topic_id: int, data: TopicUpdate, s: Session = Depends(get_session)):
     try:
         return content_mgr.update_topic(s, topic_id, data)
+    except IntegrityError:
+        raise HTTPException(409, "项目名称已存在") from None
     except ValueError as e:
         raise HTTPException(404, str(e))
 
@@ -273,31 +299,38 @@ def news_login_options():
 
 
 @app.get("/news/desk", dependencies=[Depends(require_api_key)])
-def news_desk():
+def news_desk(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.desk import snapshot
+    if topic_id is not None:
+        from ..news import project_news
+        return project_news.snapshot(check_project(db, topic_id))
     return snapshot()
 
 
 @app.get("/news/team", dependencies=[Depends(require_api_key)])
-def news_team():
+def news_team(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.team import view
-
+    if topic_id is not None:
+        return view(check_project(db, topic_id))
     return view()
 
 
 @app.get("/news/github", dependencies=[Depends(require_api_key)])
-def news_github():
+def news_github(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.github_ops import snapshot
-
+    if topic_id is not None:
+        return snapshot(check_project(db, topic_id))
     return snapshot()
 
 
 @app.post("/news/github/sync", dependencies=[Depends(require_api_key)])
-def sync_news_github():
+def sync_news_github(topic_id: int | None = None, db: Session = Depends(get_session)):
     import sqlite3
     from ..news.github_ops import GitHubError, sync
 
     try:
+        if topic_id is not None:
+            return sync(topic_id=check_project(db, topic_id))
         return sync()
     except GitHubError as exc:
         raise HTTPException(503, str(exc)) from exc
@@ -308,13 +341,18 @@ def sync_news_github():
 
 
 @app.post("/news/team/sync", dependencies=[Depends(require_api_key)])
-def sync_news_team():
+def sync_news_team(topic_id: int | None = None, db: Session = Depends(get_session)):
     import sqlite3
     from ..news.orca import OrcaUnavailable
     from ..news.team import sync
 
     try:
+        if topic_id is not None:
+            from ..news import project_news
+            return project_news.sync_handoffs(check_project(db, topic_id))
         return sync()
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except OrcaUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     except sqlite3.OperationalError as exc:
@@ -323,7 +361,12 @@ def sync_news_team():
         raise
 
 
-@app.get("/news/editorial-line", dependencies=[Depends(require_api_key)])
+def legacy_news_only(topic_id: int | None = None):
+    if topic_id is not None:
+        raise HTTPException(422, "该入口属于旧科技工作流，请使用当前项目的工作台")
+
+
+@app.get("/news/editorial-line", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 def news_editorial_line():
     """The content line and every pipeline package's verdict against it."""
     from ..news.editorial_line import summary
@@ -331,7 +374,7 @@ def news_editorial_line():
     return summary()
 
 
-@app.post("/news/editorial-line", dependencies=[Depends(require_api_key)])
+@app.post("/news/editorial-line", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 def news_editorial_line_save(body: dict):
     """Replace the content line. Verdicts made against the old line go stale automatically."""
     from ..news.editorial_line import LINE_FILE, line_hash, summary
@@ -345,7 +388,7 @@ def news_editorial_line_save(body: dict):
     return {**summary(), "saved_line_hash": line_hash()}
 
 
-@app.post("/news/editorial-line/review", dependencies=[Depends(require_api_key)])
+@app.post("/news/editorial-line/review", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 async def news_editorial_line_review():
     """Judge every pipeline package against the line. One click, one pass."""
     from ..news.editorial_line import review_all
@@ -357,13 +400,16 @@ async def news_editorial_line_review():
 
 
 @app.post("/news/scan", dependencies=[Depends(require_api_key)])
-async def news_scan():
+async def news_scan(topic_id: int | None = None, db: Session = Depends(get_session)):
     from ..news.workflow import scan
+    if topic_id is not None:
+        from ..news import project_news
+        return await project_news.scan(check_project(db, topic_id))
     _, errors = await scan(168)
     return {"errors": errors}
 
 
-@app.post("/news/analysis", dependencies=[Depends(require_api_key)])
+@app.post("/news/analysis", dependencies=[Depends(require_api_key), Depends(legacy_news_only)])
 async def news_analysis():
     from datetime import UTC, datetime
     from ..news.desk import period_start
@@ -429,22 +475,55 @@ async def open_archived_wechat_draft(article_id: int, s: Session = Depends(get_s
     return {"opened": True}
 
 
-def _local_media(asset: Asset) -> tuple[Path, str]:
-    from ..config import settings
-
-    path = Path(asset.local_path).resolve()
-    roots = (settings.data_dir / "outputs", settings.data_dir / "assets")
+def _media_type(asset: Asset, path: Path) -> str:
     media_types = {
         ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
         ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4",
         ".webm": "video/webm", ".mp3": "audio/mpeg", ".wav": "audio/wav",
     }
     mime = media_types.get(path.suffix.lower())
-    if (not mime or mime.split("/")[0] != asset.asset_type
-        or not any(path.is_relative_to(root.resolve()) for root in roots)
-        or not path.is_file()):
+    if not mime or mime.split("/")[0] != asset.asset_type:
         raise HTTPException(404, "该素材没有可用的本地预览")
-    return path, mime
+    return mime
+
+
+def _local_media(asset: Asset) -> tuple[Path, str]:
+    from ..config import settings
+
+    path = Path(asset.local_path).resolve()
+    roots = (settings.data_dir / "outputs", settings.data_dir / "assets")
+    if not any(path.is_relative_to(root.resolve()) for root in roots) or not path.is_file():
+        raise HTTPException(404, "该素材没有可用的本地预览")
+    return path, _media_type(asset, path)
+
+
+def _open_vault_media(asset: Asset):
+    from ..agent_contract.assets import AssetVaultError, VaultedAsset, open_verified_vaulted_asset
+    from ..config import settings
+
+    try:
+        return open_verified_vaulted_asset(
+            VaultedAsset(asset.content_sha256, asset.size_bytes, Path(asset.local_path)),
+            vault_root=settings.agent_asset_vault_root, max_bytes=settings.agent_asset_max_bytes,
+        )
+    except AssetVaultError:
+        raise HTTPException(409, "素材完整性校验失败") from None
+
+
+def _vault_media_response(asset: Asset):
+    from fastapi.responses import StreamingResponse
+    from starlette.background import BackgroundTask
+
+    mime = _media_type(asset, Path(asset.local_path))
+    opened = _open_vault_media(asset)
+    def chunks():
+        try:
+            yield from iter(lambda: opened.handle.read(256 * 1024), b"")
+        finally:
+            opened.close()
+    return StreamingResponse(chunks(), media_type=mime, background=BackgroundTask(opened.close),
+                             headers={"Cache-Control": "private, no-store", "Content-Length": str(opened.size_bytes),
+                                      "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @app.get("/articles/{article_id}/assets/{asset_id}", dependencies=[Depends(require_api_key)])
@@ -452,6 +531,8 @@ def api_article_asset(article_id: int, asset_id: int, s: Session = Depends(get_s
     asset = s.get(Asset, asset_id)
     if asset is None or asset.article_id != article_id:
         raise HTTPException(404, "稿件素材不存在")
+    if asset.storage_kind == "agent_vault_v1":
+        return _vault_media_response(asset)
     path, mime = _local_media(asset)
     return FileResponse(path, media_type=mime, headers={
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
@@ -560,6 +641,8 @@ def api_article_cover(article_id: int, s: Session = Depends(get_session)):
         for asset in article.assets:
             if asset.asset_type == "image":
                 try:
+                    if asset.storage_kind == "agent_vault_v1":
+                        return _vault_media_response(asset)
                     path, mime = _local_media(asset)
                     break
                 except HTTPException as exc:
@@ -573,8 +656,39 @@ def api_article_cover(article_id: int, s: Session = Depends(get_session)):
     })
 
 
+@app.post("/articles/{article_id}/exports/{account_id}", dependencies=[Depends(require_api_key)])
+def export_edition(article_id: int, account_id: int, version: str, s: Session = Depends(get_session)):
+    from datetime import datetime
+    from ..core.time import as_utc_naive
+
+    art = s.get(Article, article_id)
+    account = s.get(Account, account_id)
+    if not art or not account or account.topic_id != art.topic_id or account.platform not in art.target_platforms:
+        raise HTTPException(409, "目标账号不属于本项目或平台")
+    try:
+        expected = as_utc_naive(datetime.fromisoformat(version))
+    except ValueError:
+        raise HTTPException(422, "稿件版本无效") from None
+    if expected != art.updated_at:
+        raise HTTPException(409, "稿件已修改，请刷新后导出")
+    response = download_article(article_id, s)
+    s.add(EditionExport(article_id=art.id, account_id=account.id, title=art.title, version=art.updated_at))
+    return response
+
+
+@app.get("/topics/{topic_id}/exports", dependencies=[Depends(require_api_key)])
+def project_exports(topic_id: int, s: Session = Depends(get_session)):
+    rows = s.scalars(select(EditionExport).join(Article, Article.id == EditionExport.article_id)
+                     .where(Article.topic_id == topic_id).order_by(EditionExport.id.desc()))
+    return [{"id": r.id, "article_id": r.article_id, "account_id": r.account_id, "title": r.title,
+             "version": r.version, "created_at": r.created_at} for r in rows]
+
+
 @app.get("/articles/{article_id}/download", dependencies=[Depends(require_api_key)])
 def download_article(article_id: int, s: Session = Depends(get_session)):
+    import json
+    from contextlib import closing
+    from shutil import copyfileobj
     from tempfile import TemporaryFile
     from zipfile import ZipFile
     from fastapi.responses import StreamingResponse
@@ -583,15 +697,57 @@ def download_article(article_id: int, s: Session = Depends(get_session)):
     article = s.get(Article, article_id)
     if article is None:
         raise HTTPException(404, "稿件不存在")
-    assets = [_local_media(asset)[0] for asset in article.assets]
+    assets = []
     archive = TemporaryFile()
     try:
         with ZipFile(archive, "w") as bundle:
+            from ..content.media_packages import export_asset_names, write_media_files
+            try:
+                medium = write_media_files(bundle, s, article)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
             bundle.writestr("正文.txt", f"{article.title}\n\n{article.body}\n".encode("utf-8-sig"))
-            if "github_pages" in (article.target_platforms or []):
+            if "wechat_mp" in (article.target_platforms or []):
+                from html import escape
+                from ..publishers.article_projection import article_projection
+                from ..publishers.base import AgentContractRendererUnavailable
+                from ..core.schemas import PublishContent
+
+                paragraphs = "".join(
+                    '<p style="margin:0 0 16px">' + escape(block).replace("\n", "<br>") + "</p>"
+                    for block in article.body.split("\n\n")
+                )
+                try:
+                    projection = article_projection(PublishContent(
+                        title=article.title, body=article.body, content_type=article.content_type,
+                    ))
+                    paragraphs = projection["body_html"]
+                except AgentContractRendererUnavailable:
+                    pass  # Unsupported markup remains readable as escaped text.
+                pictures = "".join(
+                    f'<img style="max-width:100%" src="{i:02d}{Path(a.local_path).suffix.lower()}" alt="">'
+                    for i, a in enumerate(article.assets, 1) if a.asset_type == "image"
+                )
+                bundle.writestr("公众号排版稿.html", '<!doctype html><meta charset="utf-8"><article style="font:16px/1.9 sans-serif">'
+                                + "<h1>" + escape(article.title) + "</h1>" + paragraphs + pictures + "</article>")
+            if "github_pages" in (article.target_platforms or []) and medium != "blog":
                 bundle.writestr("article.md", f"# {article.title}\n\n{article.body}\n")
-            for position, path in enumerate(assets, 1):
-                bundle.write(path, f"{position:02d}{path.suffix.lower()}")
+            if "bilibili" in (article.target_platforms or []) and article.content_type == ContentType.VIDEO:
+                extra = article.extra or {}
+                bundle.writestr("投稿信息.json", json.dumps({"title": article.title, "desc": article.body,
+                                "tags": extra.get("tags", []), "tid": extra.get("bilibili_tid")}, ensure_ascii=False))
+            names = export_asset_names(s, article) if medium == "video" else {}
+            for position, asset in enumerate(article.assets, 1):
+                filename = names.get(asset.id) or f"{position:02d}{Path(asset.local_path).suffix.lower()}"
+                if asset.storage_kind == "agent_vault_v1":
+                    _media_type(asset, Path(asset.local_path))
+                    with closing(_open_vault_media(asset)) as opened:
+                        with bundle.open(filename, "w") as target:
+                            copyfileobj(opened.handle, target)
+                else:
+                    path, _ = _local_media(asset)
+                    bundle.write(path, filename)
+                    assets.append(path)
             cover = _package_cover(article)
             if cover is not None and cover not in assets:
                 bundle.write(cover, "封面.jpg")
@@ -642,6 +798,10 @@ def _job_out(j: PublishJob) -> JobOut:
         platform=j.platform,
         status=j.status,
         attempts=j.attempts,
+        title=j.article.title if j.article else "",
+        visibility=content_mgr.receipt_visibility(j),
+        backfill=bool(j.article and (j.article.extra or {}).get("backfill")),
+        needs_review=bool((j.raw_response or {}).get("outcome_uncertain")) and content_mgr.receipt_visibility(j) == "unconfirmed",
         platform_post_id=j.platform_post_id,
         platform_url=j.platform_url,
         error=j.error,
@@ -737,7 +897,12 @@ def api_import_published(
 
 @app.post("/accounts", response_model=AccountOut, dependencies=[Depends(require_api_key)])
 def api_create_account(data: AccountIn, s: Session = Depends(get_session)):
-    return account_mgr.create_account(s, data)
+    try:
+        return account_mgr.create_account(s, data)
+    except IntegrityError:
+        raise HTTPException(409, "此平台账号标识已登记") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @app.get("/accounts", response_model=list[AccountOut], dependencies=[Depends(require_api_key)])
@@ -786,10 +951,10 @@ def api_import_accounts(items: list[AccountIn], s: Session = Depends(get_session
 
 
 @app.post("/accounts/health-check", dependencies=[Depends(require_api_key)])
-async def api_check_account_health():
+async def api_check_account_health(topic_id: int | None = None):
     from ..scheduler.health import check_all_accounts
 
-    return await check_all_accounts()
+    return await check_all_accounts(topic_id) if topic_id is not None else await check_all_accounts()
 
 
 @app.post("/accounts/{account_id}/login", dependencies=[Depends(require_api_key)])
@@ -908,10 +1073,20 @@ def api_dispatch_preview(account_id: int, count: int = 1, s: Session = Depends(g
 
 
 @app.get("/jobs", response_model=list[JobOut], dependencies=[Depends(require_api_key)])
-def api_list_jobs(limit: int = 100, s: Session = Depends(get_session)):
+def api_list_jobs(limit: int = 100, s: Session = Depends(get_session), topic_id: int | None = None, account_id: int | None = None, offset: int = 0):
+    query = select(PublishJob).options(
+        selectinload(PublishJob.article), selectinload(PublishJob.observations)
+    )
+    if topic_id is not None:
+        query = query.join(Article).join(Account, Account.id == PublishJob.account_id).where(
+            (Account.topic_id == topic_id) |
+            (Account.topic_id.is_(None) & (Article.topic_id == topic_id))
+        )
+    if account_id is not None:
+        query = query.where(PublishJob.account_id == account_id)
     return [
         _job_out(j)
-        for j in s.execute(select(PublishJob).order_by(PublishJob.id.desc()).limit(limit))
+        for j in s.execute(query.order_by(PublishJob.id.desc()).offset(offset).limit(limit))
         .scalars()
         .all()
     ]

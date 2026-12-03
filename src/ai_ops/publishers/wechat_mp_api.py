@@ -24,29 +24,39 @@
     ``retryable=False``，停止一切自动重试，要求人工到 mp 后台核验。
   - 凭证（appid/secret/access_token）永不进入 raw_response / 日志。
 
-Agent contract：本适配器暂不提供 exact renderer descriptor；Agent 精确计划
-阶段对该平台继续 fail closed（见 README「项目方向」），仅 legacy 管理面可用。
+项目所有者可向创作连接单独授予直接发表权限。此路径绑定账号、稿件快照和
+freepublish 投递方式，执行时校验该绑定并记录微信的回执。
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from html import escape
+from html.parser import HTMLParser
+from io import BytesIO
 import json
+from importlib.metadata import version
 import mimetypes
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from ..config import settings
-from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
+from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..observability.structured_logging import cap_httpx_logger
-from .base import PublisherBase
+from ..agent_contract.digest import canonical_sha256
+from ..agent_contract.schemas import MAX_STAGE_ASSETS
+from .base import AgentContractAssetRule, AgentContractRendererDescriptor, PublisherBase
 
 
 _API_BASE = "https://api.weixin.qq.com"
 _STABLE_TOKEN_PATH = "/cgi-bin/stable_token"
 _ADD_MATERIAL_PATH = "/cgi-bin/material/add_material"
+_UPLOAD_INLINE_PATH = "/cgi-bin/media/uploadimg"
+_INLINE_BYTES_LIMIT = 1024 * 1024
 _DRAFT_ADD_PATH = "/cgi-bin/draft/add"
 _FREEPUBLISH_SUBMIT_PATH = "/cgi-bin/freepublish/submit"
 _FREEPUBLISH_GET_PATH = "/cgi-bin/freepublish/get"
@@ -71,11 +81,116 @@ def _render_body_html(body: str) -> str:
     return markdown.markdown(body, extensions=["fenced_code", "tables", "nl2br"])
 
 
+class _BodyImages(HTMLParser):
+    """Collect real image tags and replace only their source in the delivery copy."""
+
+    def __init__(self, html: str):
+        super().__init__()
+        self.html = html
+        self.line_offsets = [0]
+        self.line_offsets.extend(i + 1 for i, ch in enumerate(html) if ch == "\n")
+        self.tags = []
+        self.wiki_image = False
+        self.in_code = False
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "code":
+            self.in_code = True
+        if tag == "img":
+            line, col = self.getpos()
+            begin = self.line_offsets[line - 1] + col
+            self.tags.append((begin, begin + len(self.get_starttag_text()), dict(attrs)))
+
+    def handle_endtag(self, tag):
+        if tag == "code":
+            self.in_code = False
+
+    def handle_data(self, data):
+        if not self.in_code and "![[" in data:
+            self.wiki_image = True
+
+    def local_sources(self):
+        sources = (attrs.get("src") or "" for _, _, attrs in self.tags)
+        return list(dict.fromkeys(src for src in sources if not src.startswith(("https://", "http://"))))
+
+    def with_uploaded_images(self, urls):
+        pieces = []
+        cursor = 0
+        for start, end, attrs in self.tags:
+            src = attrs.get("src")
+            if src not in urls:
+                continue
+            attributes = {**attrs, "src": urls[src]}
+            tag = " ".join(f'{key}="{escape(value or "", quote=True)}"' for key, value in attributes.items())
+            pieces.extend((self.html[cursor:start], f"<img {tag} />"))
+            cursor = end
+        pieces.append(self.html[cursor:])
+        return "".join(pieces)
+
+
+def _inline_file(path: Path) -> tuple[str, bytes, str]:
+    """Keep originals in the library; resize only the WeChat upload if necessary."""
+    from PIL import Image, ImageOps
+
+    data = path.read_bytes()
+    if len(data) < _INLINE_BYTES_LIMIT:
+        return path.name, data, mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    with Image.open(BytesIO(data)) as image:
+        rgba = ImageOps.exif_transpose(image).convert("RGBA")
+        rgb = Image.new("RGB", rgba.size, "white")
+        rgb.paste(rgba, mask=rgba.getchannel("A"))
+        while True:
+            out = BytesIO()
+            rgb.save(out, format="JPEG", quality=88, optimize=True)
+            if out.tell() < _INLINE_BYTES_LIMIT:
+                return path.stem + ".jpg", out.getvalue(), "image/jpeg"
+            rgb.thumbnail((max(1, rgb.width * 3 // 4), max(1, rgb.height * 3 // 4)), Image.Resampling.LANCZOS)
+
+
 class WechatMpApiPublisher(PublisherBase):
     """官方 API 公众号发布器，默认关闭，启用后仍属 Stub 级 canary。"""
 
     platform = Platform.WECHAT_MP
     kind = PublisherKind.WECHAT_MP_API
+    # Only the explicit public-delivery operation selects this projection.
+    # General approval plans may still select the reviewed draft-box renderer.
+    public_renderer = AgentContractRendererDescriptor(
+        renderer_id="wechat_mp.api.freepublish", platform=platform, publisher_kind=kind,
+        contract_version="1+markdown-" + version("markdown"), adapter_version="1",
+        accepted_extra_keys=tuple(sorted(_ALLOWED_EXTRA_KEYS)),
+        asset_rules=(AgentContractAssetRule(AssetType.IMAGE, 1, 1),),
+    )
+
+    inline_renderer = replace(
+        public_renderer, adapter_version="2",
+        asset_rules=(AgentContractAssetRule(AssetType.IMAGE, 1, MAX_STAGE_ASSETS),),
+    )
+
+    @staticmethod
+    def inline_image_issue(content: PublishContent):
+        images = _BodyImages(_render_body_html(content.body))
+        refs = content.approved_image_refs if content.exact_approval else []
+        sources = set(images.local_sources())
+        if images.wiki_image or sources.difference(refs):
+            return "正文含未导入的本地附件，请将配图和 Markdown 一起导入"
+        if refs and (len(refs) != len(content.images) or set(refs[1:]).difference(sources)):
+            return "请在正文引用已导入的配图，第一张图片可单独用作封面"
+        return None
+
+    def agent_contract_digest_material(self, content):
+        if content.approved_publisher_kind != self.kind.value:
+            return super().agent_contract_digest_material(content)
+        html = _render_body_html(content.body)
+        refs = content.approved_image_refs
+        inline = bool(refs and _BodyImages(html).local_sources())
+        renderer = self.inline_renderer if inline else self.public_renderer
+        return {"renderer": renderer.digest_material(), "payload": {
+            "delivery": "freepublish", "title": content.title.strip(), "content_sha256": canonical_sha256(html),
+            **({"image_refs": refs} if inline else {}),
+            "need_open_comment": 0, "only_fans_can_comment": 0, **(content.extra or {}),
+        }}
 
     def __init__(
         self,
@@ -165,8 +280,11 @@ class WechatMpApiPublisher(PublisherBase):
     # ---------------- 校验 ----------------
 
     def _validate_content(self, content: PublishContent) -> str | None:
-        if content.exact_approval:
-            return "微信公众号 API 暂无 exact renderer；Agent 精确计划已 fail closed"
+        if content.exact_approval and (
+            content.approved_publisher_kind != self.kind.value
+            or content.approved_renderer_payload_digest != canonical_sha256(self.agent_contract_digest_material(content))
+        ):
+            return "微信公众号公开发表的 exact renderer 绑定无效"
         if content.content_type not in _ALLOWED_CONTENT_TYPES:
             return "微信公众号 API 仅支持图文/长文内容"
         if content.videos:
@@ -190,11 +308,11 @@ class WechatMpApiPublisher(PublisherBase):
                 return f"公众号 extra.{key} 必须是字符串"
         if not content.images:
             return "公众号图文草稿必须提供封面图（images[0]）"
-        if len(content.images) > 1:
+        if len(content.images) > 1 and not (content.exact_approval and content.approved_image_refs):
             return (
                 "公众号 API canary 仅支持封面图 1 张；正文内嵌图片请使用可公网访问的 URL"
             )
-        return None
+        return self.inline_image_issue(content)
 
     def _validate_cover(self, image: str) -> tuple[Path | None, str | None]:
         candidate = Path(image).expanduser()
@@ -207,8 +325,8 @@ class WechatMpApiPublisher(PublisherBase):
         if not path.is_file():
             return None, "公众号封面图不是常规文件"
         mime, _ = mimetypes.guess_type(path.name)
-        if path.suffix.lower() not in {".jpg", ".jpeg"} or mime != "image/jpeg":
-            return None, "公众号 API canary 仅接受 JPEG 封面图"
+        if mime not in {"image/jpeg", "image/png"}:
+            return None, "公众号封面图支持 JPEG、PNG"
         return path, None
 
     # ---------------- PublisherBase ----------------
@@ -293,6 +411,20 @@ class WechatMpApiPublisher(PublisherBase):
             )
         raw["cover_material_created"] = True
 
+        images = _BodyImages(body_html)
+        urls = {}
+        paths = dict(zip(content.approved_image_refs, content.images))
+        for src in images.local_sources():
+            url, error = await self._upload_inline(token, Path(paths[src]), timeout)
+            if not url:
+                return PublishResult(success=False, retryable=False, error=error,
+                                     raw_response={**raw, "stage": "inline_upload"})
+            urls[src] = url
+        body_html = images.with_uploaded_images(urls)
+        if len(body_html.encode("utf-8")) > settings.wechat_mp_api_max_content_bytes:
+            return PublishResult(success=False, retryable=False, error="替换配图后正文超过配置的内容字节上限",
+                                 raw_response={**raw, "stage": "inline_upload"})
+
         # ---- 2. draft/add ----
         draft_media_id, draft_err, draft_unknown, draft_raw = await self._create_draft(
             token, content, media_id, body_html, timeout
@@ -326,6 +458,31 @@ class WechatMpApiPublisher(PublisherBase):
         return await self._submit_publish(token, draft_media_id, raw, content, timeout)
 
     # ---------------- 内部步骤 ----------------
+
+    async def _upload_inline(self, token: str, path: Path, timeout: float) -> tuple[str | None, str | None]:
+        from PIL import Image
+
+        try:
+            file = await asyncio.to_thread(_inline_file, path)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return None, "正文配图无法读取或转换"
+        try:
+            async with self._client(timeout) as client:
+                response = await client.post(_UPLOAD_INLINE_PATH, params={"access_token": token},
+                                             files={"media": file})
+        except httpx.HTTPError as exc:
+            return None, f"正文配图上传失败：{type(exc).__name__}"
+        data = self._parse_api_json(response.content) or {}
+        if data.get("errcode"):
+            return None, f"正文配图上传失败（errcode {data['errcode']}）"
+        url = data.get("url")
+        if isinstance(url, str) and url.startswith(("http://", "https://")):
+            try:
+                if urlsplit(url).hostname:
+                    return url, None
+            except ValueError:
+                pass
+        return None, "正文配图上传未返回图片地址"
 
     async def _upload_cover(
         self, token: str, cover: Path, timeout: float
@@ -446,9 +603,15 @@ class WechatMpApiPublisher(PublisherBase):
             )
 
         # ---- 4. 有界回查 article_url（发布是异步的，允许暂时 pending）----
-        article_id, article_url = await self._poll_publish_status(
+        status = await self._poll_publish_status(
             token, publish_id, timeout
         )
+        if self.rejected(status):
+            raw.update(outcome="rejected", stage="rejected", publish_status=status["publish_status"])
+            return PublishResult(success=False, effect_applied=True, retryable=False,
+                                 platform_post_id=publish_id, raw_response=raw,
+                                 error="微信返回发表失败，请按发表记录核对")
+        article_id, article_url = self.public_article(status)
         if article_url:
             raw["outcome"] = "published"
             raw["article_id"] = article_id
@@ -464,7 +627,7 @@ class WechatMpApiPublisher(PublisherBase):
 
     async def _poll_publish_status(
         self, token: str, publish_id: str, timeout: float
-    ) -> tuple[str | None, str | None]:
+    ) -> dict:
         attempts = settings.wechat_mp_api_publish_poll_attempts
         interval = settings.wechat_mp_api_publish_poll_interval_seconds
         for _ in range(attempts):
@@ -474,19 +637,28 @@ class WechatMpApiPublisher(PublisherBase):
             )
             if data is None or data.get("errcode"):
                 continue
-            statuses = data.get("publish_status")
-            if not isinstance(statuses, list):
-                continue
-            for status in statuses:
-                if not isinstance(status, dict):
-                    continue
-                url = status.get("article_url")
-                article_id = status.get("article_id")
-                if isinstance(url, str) and url.startswith("http"):
-                    return (
-                        article_id if isinstance(article_id, str) else None,
-                        url,
-                    )
+            if self.rejected(data) or self.public_article(data)[1]:
+                return data
+        return {}
+
+    @staticmethod
+    def rejected(data):
+        return data.get("publish_status") in (2, 3, 4, 5, 6)
+
+    @staticmethod
+    def public_article(data):
+        status = data.get("publish_status")
+        if status == 0:
+            detail = data.get("article_detail")
+            items = detail.get("item") if isinstance(detail, dict) else None
+        else:
+            items = status if isinstance(status, list) else None
+        for item in items if isinstance(items, list) else ():
+            if isinstance(item, dict):
+                url = item.get("article_url")
+                if isinstance(url, str) and url.startswith(("https://mp.weixin.qq.com/", "http://mp.weixin.qq.com/")):
+                    article_id = data.get("article_id") or item.get("article_id")
+                    return article_id if isinstance(article_id, str) else None, url
         return None, None
 
     # ---------------- 运维辅助 ----------------

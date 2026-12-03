@@ -189,7 +189,7 @@ def test_whoami_uses_stable_id_and_never_falls_back_to_mutable_url_token():
         normalize_zhihu_external_account_id(" person_123 ")
 
 
-def test_account_profiles_are_isolated_and_private(cli_settings):
+def test_account_profiles_are_isolated_and_private(cli_settings, assert_private_file):
     pub = ZhihuCliPublisher()
     first = pub._account_home(1, create=True)
     second = pub._account_home(2, create=True)
@@ -197,8 +197,8 @@ def test_account_profiles_are_isolated_and_private(cli_settings):
     assert first != second
     assert first.name == "account_1"
     assert second.name == "account_2"
-    assert first.stat().st_mode & 0o777 == 0o700
-    assert (first / ".zhihu-cli").stat().st_mode & 0o777 == 0o700
+    assert_private_file(first, directory=True)
+    assert_private_file(first / ".zhihu-cli", directory=True)
 
 
 def test_subprocess_environment_does_not_forward_application_secrets(cli_settings, monkeypatch):
@@ -531,13 +531,11 @@ def test_health_uses_online_whoami_json(cli_settings, monkeypatch):
 
 
 def test_local_subprocess_timeout_is_reaped(cli_settings, tmp_path, monkeypatch):
-    fake = tmp_path / "fake-zhihu"
-    fake.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n", encoding="utf-8")
-    fake.chmod(0o755)
-    monkeypatch.setattr(settings, "zhihu_cli_bin", str(fake))
+    import sys
+    monkeypatch.setattr(settings, "zhihu_cli_bin", sys.executable)
     pub = ZhihuCliPublisher()
 
-    result = asyncio.run(pub._run(1, "article", timeout=0.02))
+    result = asyncio.run(pub._run(1, "-c", "import time; time.sleep(60)", timeout=0.02))
 
     assert result.started is True
     assert result.timed_out is True

@@ -621,11 +621,20 @@ def _retry_or_fail_metrics_collection_task(
         return next_status if transitioned.rowcount == 1 else None
 
 
-def _collection_skip_reason(data: object) -> str | None:
+def _collection_skip_reason(data: object, nullable_fields=frozenset(), *, official_video=False) -> str | None:
     """Recognize an unavailable collection without converting it to zeroes."""
     if not isinstance(data, dict):
         return "collector 返回了无效结果"
     if data.get("skipped"):
+        if official_video:
+            reasons = {
+                "credential": "该账号缺少作品读取授权，请核对读取凭证和范围",
+                "denied": "平台拒绝读取，请核对作品权限和账号授权",
+                "not_found": "平台未返回回执中的作品，可能尚在处理或不可见",
+                "limited": "平台暂时限流，可稍后重新采集",
+                "incomplete": "平台尚未提供该作品的可核实读数",
+            }
+            return reasons.get(data.get("reason_code"), "平台暂未返回可核实的作品数据")
         # Adapter-provided text may contain argv, stderr, profile paths, or
         # credential fragments.  It is not safe for the durable task ledger.
         return "collector 跳过采集"
@@ -644,6 +653,8 @@ def _collection_skip_reason(data: object) -> str | None:
         return "collector 缺少标准指标字段"
     for field in required_counts:
         value = data[field]
+        if value is None and field in nullable_fields:
+            continue
         if isinstance(value, bool) or not isinstance(value, int):
             return "collector 返回了无效计数"
         if not 0 <= value <= 2_147_483_647:
@@ -822,6 +833,13 @@ async def collect_one(
                 "retryable": False,
             }
         plugin_publisher = is_publisher_plugin_instance(publisher)
+        nullable_fields = frozenset() if plugin_publisher else getattr(
+            type(publisher), "nullable_metric_fields", frozenset()
+        )
+        daily_totals = not plugin_publisher and getattr(type(publisher), "reports_daily_totals", False) is True
+        if source == "scheduled" and daily_totals:
+            return {"skipped": True, "retryable": False, "publisher_kind": publisher_kind,
+                    "reason": "平台只提供隔日刷新的汇总，可手动查询，无法核实本次定时窗口"}
 
         try:
             credential = get_credential(s, job.account_id)
@@ -925,7 +943,8 @@ async def collect_one(
         # adapter-provided skip/raw metadata. The plugin may mutate its own
         # marker during collection; that cannot reopen the durable data path.
         data = _project_plugin_metrics(data)
-    collection_skip_reason = _collection_skip_reason(data)
+    collection_skip_reason = _collection_skip_reason(data, nullable_fields,
+        official_video=bool(nullable_fields) or daily_totals)
     if collection_skip_reason is not None:
         contract_errors = {
             "collector 返回了无效结果",
@@ -1022,10 +1041,10 @@ async def collect_one(
             agent_operation_id=agent_operation_id,
             collection_task_id=collection_task_id,
             collected_at=collected_at,
-            likes=data.get("likes", 0),
-            comments=data.get("comments", 0),
-            shares=data.get("shares", 0),
-            views=data.get("views", 0),
+            likes=data["likes"],
+            comments=data["comments"],
+            shares=data["shares"],
+            views=data["views"],
             raw=data.get("raw", {}),
             # Round 6：source 由调用方决定。飞轮回调默认 "scheduled"；API 手动触发传 "manual"。
             source=source,

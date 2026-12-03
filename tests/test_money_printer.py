@@ -52,7 +52,7 @@ async def test_local_health_requires_explicit_executable_inside_mpt_root(
     assert await engine.health() is False
 
     monkeypatch.setattr(mod.settings, "mpt_python", str(python))
-    python.chmod(0o600)
+    monkeypatch.setattr(mod.os, "access", lambda path, mode: False)
     assert await engine.health() is False
 
 

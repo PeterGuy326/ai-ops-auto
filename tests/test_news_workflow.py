@@ -16,6 +16,30 @@ ATOM = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>News</title>
 <link href="/report"/><published>2026-11-23T13:55:00Z</published></entry></feed>"""
 
 
+@pytest.fixture()
+def news_projects(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from ai_ops.core.models import Base, Topic
+    from ai_ops.news import workflow
+
+    engine = create_engine("sqlite:///" + (tmp_path / "projects.db").as_posix())
+    Base.metadata.create_all(engine)
+    @contextmanager
+    def scope():
+        with Session(engine) as session, session.begin():
+            yield session
+    with scope() as session:
+        session.add_all([Topic(name="科技热点"), Topic(name="另一项目")])
+    monkeypatch.setattr(workflow, "root", lambda: tmp_path)
+    monkeypatch.setattr(workflow, "session_scope", scope)
+    try:
+        yield scope
+    finally:
+        engine.dispose()
+
+
 async def test_conditional_poll_replays_original_detection_without_reenabling_source(
     monkeypatch, tmp_path
 ):
@@ -42,6 +66,70 @@ async def test_conditional_poll_replays_original_detection_without_reenabling_so
         assert db.execute("SELECT count(*) FROM stories").fetchone()[0] == 1
         db.execute("UPDATE feeds SET enabled=0")
     assert await sources.discover(tmp_path, 2) == ([], {})
+
+
+async def test_approved_legacy_proposal_requires_owner_before_capture_and_can_be_claimed(news_projects, tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from ai_ops.news import workflow
+
+    story = sources.from_feed("source", ATOM, "https://example.org/feed")[0]
+    directory = workflow.package_dir(story, style.GENERIC, None)
+    directory.mkdir()
+    path = directory / "proposal.json"
+    proposal = {"code":"123456ABCDEF", "story":asdict(story), "status":"approved"}
+    workflow.save(path, proposal)
+    monkeypatch.setattr(workflow, "require_database_at_head", lambda: None)
+    monkeypatch.setattr(workflow, "check_proposal", lambda *args: None)
+    with news_projects() as db:
+        workflow.bind_project(db, 1)
+    with pytest.raises(workflow.ProjectRequired):
+        await workflow.produce(story, style.GENERIC, None)
+    assert workflow.load(path)["needs_project"] and not (directory / "story.json").exists()
+    with news_projects() as db:
+        assert workflow.claim_project(db, proposal["code"], 2)["topic_id"] == 2
+        assert workflow.claim_project(db, proposal["code"], 2)["topic_id"] == 2
+        with pytest.raises(ValueError, match="已属于其他项目"):
+            workflow.claim_project(db, proposal["code"], 1)
+    assert workflow.load(path)["topic_id"] == 2 and "needs_project" not in workflow.load(path)
+
+
+def test_legacy_staged_article_owner_can_be_recovered_but_not_reassigned(news_projects, tmp_path):
+    from ai_ops.core.models import Article
+    from ai_ops.news import workflow
+
+    path = tmp_path / "retained-package" / "proposal.json"
+    path.parent.mkdir()
+    p = {"code":"123456ABCDEF","story":{"url":"https://example.org/report"}}
+    workflow.save(path, p)
+    with news_projects() as db:
+        db.add(Article(topic_id=2, title="归档旧稿", content_type="long_article", extra={
+            "_tech_news":{"package":path.parent.name, "source_url":p["story"]["url"], "edition":"wechat"}
+        }))
+    with news_projects() as db:
+        with pytest.raises(ValueError, match="冲突"):
+            workflow.claim_project(db, p["code"], 1)
+        assert workflow.resolve_proposal_project(db, path, p) == 2
+    assert workflow.load(path)["topic_id"] == 2
+
+
+def test_legacy_team_requires_matching_home_and_bot_before_inheriting_its_project(news_projects, tmp_path):
+    from ai_ops.news import workflow
+
+    workflow.save(tmp_path / "team.json", {"topic_id":2,"lead_home":"private-home","lead_bot_id":"native-bot"})
+    path = tmp_path/"legacy" / "proposal.json"
+    path.parent.mkdir()
+    row = {"code":"123456ABCDEF","route":"bot","chat":"private-home","bot_id":"native-bot",
+           "story":{"url":"https://example.org/work"}}
+    workflow.save(path, row)
+    with news_projects() as db:
+        with pytest.raises(ValueError, match="冲突"):
+            workflow.claim_project(db, row["code"], 1)
+        assert workflow.resolve_proposal_project(db, path, row) == 2
+        row.pop("topic_id")
+        row["bot_id"] = "another-bot"
+        workflow.save(path, row)
+        with pytest.raises(workflow.ProjectRequired):
+            workflow.resolve_proposal_project(db, path, row)
 
 
 def test_atom_and_invalid_subscription():
@@ -79,7 +167,7 @@ def test_cached_package_stages_once_and_supplies_publishable_cover(tmp_path, mon
     from contextlib import contextmanager
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import Session
-    from ai_ops.core.models import Article, Base
+    from ai_ops.core.models import Article, Base, Topic
     from ai_ops.news import editorial, workflow
     from ai_ops.publishers.wechat_mp_api import WechatMpApiPublisher
     from ai_ops.scheduler.worker import _build_content
@@ -102,8 +190,15 @@ def test_cached_package_stages_once_and_supplies_publishable_cover(tmp_path, mon
     directory.mkdir()
     Image.new("RGB", (100, 60)).save(directory / "cover.jpg")
     shots = [directory / "card-01.png"]
-    first = workflow.stage(directory, story, editions, style.GENERIC, shots)
-    assert workflow.stage(directory, story, editions, style.GENERIC, shots) == first
+    with scope() as session:
+        topic = Topic(name="原平台项目")
+        session.add(topic)
+        session.flush()
+        owner = topic.id
+    with pytest.raises(workflow.ProjectRequired):
+        workflow.stage(directory, story, editions, style.GENERIC, shots)
+    first = workflow.stage(directory, story, editions, style.GENERIC, shots, owner)
+    assert workflow.stage(directory, story, editions, style.GENERIC, shots, owner) == first
     with scope() as session:
         articles = session.scalars(select(Article)).all()
         assert len(articles) == 4 and all(a.status == "draft" for a in articles)
@@ -117,12 +212,14 @@ def test_cached_package_stages_once_and_supplies_publishable_cover(tmp_path, mon
 
 @pytest.mark.parametrize("brief", [None, "验证指定页读取是否改变财报核验的总成本。"])
 async def test_orca_proposal_persists_and_only_original_chat_can_release_production(
-    tmp_path, monkeypatch, brief
+    tmp_path, monkeypatch, brief, news_projects
 ):
     from ai_ops.news import orca, workflow
 
     story = sources.from_feed("NVIDIA", ATOM, "https://example.org/feed")[0]
     monkeypatch.setattr(workflow, "root", lambda: tmp_path)
+    with news_projects() as session:
+        workflow.bind_project(session, 2)
     chat = "cf1d3aac-7de0-4304-8c73-83a4fb0f612c"
     replies = []
     sends = []
@@ -193,7 +290,7 @@ async def test_orca_proposal_persists_and_only_original_chat_can_release_product
 
     monkeypatch.setattr(workflow.media, "capture", capture)
     monkeypatch.setattr(workflow.editorial, "write_editions", write)
-    monkeypatch.setattr(workflow.editorial, "performance", lambda: {})
+    monkeypatch.setattr(workflow.editorial, "performance", lambda *, topic_id: {"topic_id": topic_id})
     monkeypatch.setattr(workflow.media, "cards", lambda *args: [])
     monkeypatch.setattr(workflow.media, "render_video", lambda *args: 42)
     monkeypatch.setattr(workflow, "stage", lambda *args: {"wechat": 1})
@@ -342,12 +439,14 @@ def test_direct_offer_requires_matching_receipt_and_owner_context(monkeypatch):
         assert orca.decision(proposal, entries=entries) is None
 
 
-async def test_attached_case_reaches_model_and_only_approved_story_stages(tmp_path, monkeypatch):
+async def test_attached_case_reaches_model_and_only_approved_story_stages(tmp_path, monkeypatch, news_projects):
     from PIL import Image
     from ai_ops.news import editorial, orca, workflow
 
     directory = tmp_path / "news"
     monkeypatch.setattr(workflow, "root", lambda: directory)
+    with news_projects() as session:
+        workflow.bind_project(session, 1)
     monkeypatch.setattr(orca, "current_chat", lambda: "cf1d3aac-7de0-4304-8c73-83a4fb0f612c")
     binding = workflow.bind_chat()
     monkeypatch.setattr(
@@ -363,12 +462,12 @@ async def test_attached_case_reaches_model_and_only_approved_story_stages(tmp_pa
     p = await workflow.produce(story, style.GENERIC, offer_only=True)
     code = p["code"]
     evidence = tmp_path / "note.md"
-    evidence.write_text("本机两次测试，只记录两次实际结果。")
+    evidence.write_text("本机两次测试，只记录两次实际结果。", encoding="utf-8")
     photo = tmp_path / "test.png"
     Image.new("RGB", (16, 12), "red").save(photo)
     first = workflow.attach_case(code, evidence, photo)
     assert workflow.attach_case(code, evidence, photo) == first
-    evidence.write_text("更换实验")
+    evidence.write_text("更换实验", encoding="utf-8")
     with pytest.raises(ValueError, match="不同"):
         workflow.attach_case(code, evidence, photo)
 

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -38,6 +39,23 @@ class SequenceDriver(LLMDriver):
         idx = min(self.call_count, len(self.bodies) - 1)
         self.call_count += 1
         return self.bodies[idx]
+
+
+@pytest.mark.parametrize("kind", ["markdown", "json", "fenced"])
+def test_entire_manuscript_survives_generation_and_duplicate_check(kind):
+    body = "# 开头\n\n" + "全文段落。\n" * 350 + "末句及引文 12345。"
+    fields = {"title": "模型标题", "body": body, "tags": ["原文"], "cover_hint": "实景"}
+    raw = json.dumps(fields, ensure_ascii=False) if kind != "markdown" else body
+    if kind == "fenced":
+        raw = "```json\n" + raw + "\n```"
+    checked = []
+    def check(text, **_):
+        checked.append(text)
+        return False
+    result = asyncio.run(ContentGenerator(SequenceDriver([raw])).generate("题目", ["k"], {},
+                         account_id_hint=7, similarity_checker=check))
+    assert result["body"] == body and checked == [body]
+    assert result["title"] == ("题目" if kind == "markdown" else fields["title"])
 
 
 def _always_similar(**_):

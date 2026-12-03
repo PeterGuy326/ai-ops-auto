@@ -22,7 +22,10 @@ import shutil
 import tempfile
 import uuid
 
+import httpx
+
 from ..config import settings
+from ..core.private_files import protect_private_path
 from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.receipts import write_publish_receipt
@@ -159,16 +162,43 @@ def project_youtube_agent_payload(content: PublishContent) -> dict[str, object]:
 class YoutubeUploaderPublisher(PublisherBase):
     platform = Platform.YOUTUBE
     kind = PublisherKind.YOUTUBE_UPLOADER
+    supports_metrics = True
+    nullable_metric_fields = frozenset({"likes", "comments", "shares"})
     # Paused for Agent exact execution: youtubeuploader's local OAuth token has
     # no audited read-only channel identity probe. Legacy canary publication is
     # unchanged, but an approval cannot safely bind this disk profile to the
     # intended YouTube channel yet.
     agent_contract_renderer_descriptor = None
 
-    def __init__(self) -> None:
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
         self.binary = settings.youtube_uploader_bin
         self.timeout_seconds = settings.youtube_uploader_timeout_seconds
         self.last_login_error: str | None = None
+
+    async def collect_metrics(self, post_id: str, post_url: str | None, credential: dict) -> dict:
+        from .video_metrics import read_json, unavailable, work_counts
+
+        if not post_id or not _VIDEO_ID_RE.fullmatch(post_id):
+            return {"skipped": True}
+        if token := credential.get("youtube_read_access_token"):
+            headers = {"Authorization": f"Bearer {token}"}
+        elif key := credential.get("youtube_data_api_key"):
+            headers = {"X-Goog-Api-Key": key}
+        else:
+            return {"skipped": True, "reason_code":"credential"}
+        async with httpx.AsyncClient(timeout=15, transport=self._transport) as client:
+            data = await read_json(client, "https://www.googleapis.com/youtube/v3/videos",
+                                   params={"part": "statistics", "id": post_id}, headers=headers)
+        items = data.get("items")
+        if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+            return unavailable(data, "not_found")
+        item = items[0]
+        if item.get("id") != post_id or not isinstance(item.get("statistics"), dict):
+            return {"skipped": True}
+        return work_counts(item["statistics"], {"views": "viewCount", "likes": "likeCount",
+                                                "comments": "commentCount", "shares": None},
+                           source="youtube.videos.list", post_id=post_id)
 
     def _journal_result(
         self,
@@ -336,11 +366,7 @@ class YoutubeUploaderPublisher(PublisherBase):
             try:
                 if path.stat().st_size > 1024 * 1024:
                     return False, f"YouTube {label} 文件异常过大", None, None
-                path.chmod(0o600)
-                if path.stat().st_mode & 0o077:
-                    return False, f"YouTube {label} 文件权限必须是 0600", None, None
-                if hasattr(os, "getuid") and path.stat().st_uid != os.getuid():
-                    return False, f"YouTube {label} 文件 owner 不属于当前进程", None, None
+                protect_private_path(path)
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError):
                 return False, f"YouTube {label} 文件不可读或不是合法 JSON", None, None

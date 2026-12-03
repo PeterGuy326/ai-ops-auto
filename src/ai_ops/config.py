@@ -158,7 +158,7 @@ class Settings(BaseSettings):
     # DeepSeek/DashScope can still be used through their OpenAI-compatible
     # endpoints by setting OPENAI_BASE_URL/OPENAI_MODEL. They are deliberately
     # not advertised as separate drivers until they have distinct contracts.
-    llm_default: Literal["openai", "anthropic", "claude_cli", "pi"] = "openai"
+    llm_default: Literal["openai", "anthropic", "claude_cli", "codex_cli", "pi"] = "openai"
     pi_bin: str = "pi"
     pi_model: str = ""
     pi_timeout_seconds: int = Field(default=240, gt=0)
@@ -208,6 +208,8 @@ class Settings(BaseSettings):
     # CLI 是软依赖；启用但未安装时会安全回退到浏览器 Publisher。
     # 默认关闭：0.2.4 只有源码级契约证据，完成专用账号 canary 后再显式开启。
     zhihu_cli_enabled: bool = False
+    wechat_mp_reviewed_draft_enabled: bool = False
+    toutiao_exact_publish_enabled: bool = False
     zhihu_cli_bin: str = "zhihu"
     zhihu_cli_timeout_seconds: int = Field(default=300, ge=1, le=1800)
     # 上游把登录态固定写在 $HOME/.zhihu-cli。为避免多个账号串号，本项目给
@@ -222,6 +224,7 @@ class Settings(BaseSettings):
 
     # ====== YouTube uploader CLI（porjo/youtubeuploader v1.25.5）======
     youtube_uploader_enabled: bool = False
+    tiktok_inbox_upload_enabled: bool = False
     youtube_uploader_bin: str = "youtubeuploader"
     # 必须小于 worker 的全局执行超时，给子进程回收与 DB 落库留窗口。
     youtube_uploader_timeout_seconds: int = Field(default=1500, ge=1, le=7200)
@@ -534,6 +537,31 @@ class Settings(BaseSettings):
 
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    creator_mcp_public_origin: str = ""
+
+    @field_validator("creator_mcp_public_origin")
+    @classmethod
+    def _creator_mcp_origin(cls, value: str) -> str:
+        if not value:
+            return ""
+        url = urlsplit(value)
+        host = url.hostname or ""
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == "localhost"
+        if (url.scheme != "https" and not (url.scheme == "http" and loopback)
+                or not host or not re.fullmatch(r"[A-Za-z0-9.:-]+", host)
+                or url.username is not None or url.password is not None or url.path not in {"", "/"}
+                or "?" in value or "#" in value or any(ord(c) < 33 or ord(c) > 126 for c in value)
+                or url.netloc.endswith(":") or url.port == 0):
+            raise ValueError("CREATOR_MCP_PUBLIC_ORIGIN must be an HTTPS origin (HTTP is supported on loopback)")
+        host = f"[{host}]" if ":" in host else host
+        port = url.port
+        if port is not None and port != (443 if url.scheme == "https" else 80):
+            host += f":{port}"
+        return f"{url.scheme}://{host}"
+
     api_log_level: str = "info"
 
     data_dir: Path = Field(default=Path("./data"))

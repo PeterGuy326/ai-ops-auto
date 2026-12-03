@@ -26,7 +26,34 @@
 
 ## 管理指定发布者
 
-从项目根目录运行。默认清单含 NVIDIA Newsroom、GitHub Blog 和 Google Blog，支持追加或暂停指定的公开 HTTPS RSS 2.0 和 Atom 地址。GitHub 等站点也会发营销内容，候选分数只反映发布日期与科技关键词。**分数不是选题依据**：选题先按 [内容路线](editorial-line.md) 的判定顺序过栏目标签、可实跑性和「不写」清单，最后才用分数排序。当前按同一原文 URL 去重。
+选中创作项目后，打开「运营工具 → 项目选题与订阅」。新项目的来源和选题池均为空。在「订阅来源」填入名称和公开 HTTPS RSS 2.0 或 Atom 地址，验证成功后点击「抓取一次订阅」。页面按该项目已启用的来源收录过去 168 小时的原文，重复抓取保留原有的人工决定。每个来源可暂停和恢复，下一轮抓取按最新状态执行。暂停保留历史原文、选题和稿件。
+
+「手填选题」可直接录入标题、说明和可选来源链接，未绑定账号或团队的项目也能使用。「选题依据与排序词」保存本项目的取舍标准和关键词。关键词在标题和材料中匹配，命中不同词较多的选题优先，同分按日期排序。订阅抓取与手填选题的初始状态都是「待确认」。编辑在对应选题点「批准选题」或「跳过」，也可重新置为待确认。获批选题可进入「先挑角度」。旧 Orca 记录已有明确项目 ID、批准状态和决定时间时，同一项目可沿用该条批准。
+
+「项目协作与 GitHub」可登记 Orca 群、成员名和角色、接收交接的成员，也可单独指定 `owner/repository`。成员在交接主题中注明本页的选题编号。手动同步会核对成员与接收方，再将相关研究记录附在本项目选题下。GitHub 数据从本机已登录的 `gh` 读取，仓库访问权限以该登录账号为准。
+
+「认领旧科技订阅」先显示旧来源数和历史原文数。确认后复制到当前项目，保留暂停状态、首次发现时间及旧文件；再次认领可核对原归属。首次认领前，旧科技热点仍从无项目参数的 `/news` 链接访问，默认含 NVIDIA Newsroom、GitHub Blog 和 Google Blog。持续运行的旧 Orca 工作流与旧账本继续使用原目录；认领复制的快照从此由新项目独立抓取。
+
+Windows 下可在项目根目录通过命令行读取同一个项目账本。以下以创作项目 ID 12 为例。
+
+```powershell
+.\.venv\Scripts\ai-ops.exe news sources --topic-id 12
+.\.venv\Scripts\ai-ops.exe news subscribe "来源名" "https://example.org/feed.xml" --topic-id 12
+.\.venv\Scripts\ai-ops.exe news scan --topic-id 12 --hours 168
+.\.venv\Scripts\ai-ops.exe news suggest "周末家常豆腐" --summary "核对火候与用量" --topic-id 12
+.\.venv\Scripts\ai-ops.exe news candidates --topic-id 12
+.\.venv\Scripts\ai-ops.exe news unsubscribe "来源名" --topic-id 12
+```
+
+如需持续轮询，可运行 `news watch --topic-id 12 --scan-only`；加 `--once` 仅执行一轮。项目轮询使用同一份项目选题池，由编辑作出批准决定。
+
+项目数据保存在 `data/outputs/project-news/<项目ID>/subscriptions.db`。更改 `DATA_DIR` 后路径随之调整。无 `--topic-id` 的旧命令使用 `data/outputs/tech-news`。
+
+抓取时使用系统 DNS。桌面代理若把域名解析到 `198.18.0.0/15` 虚拟地址，程序会通过 Cloudflare 公共 DNS 查询该域名的公网地址，再按原域名验证 HTTPS 连接。
+
+GitHub 等站点也会发营销内容，候选分数只反映发布日期与科技关键词。**分数不是选题依据**：选题先按 [内容路线](editorial-line.md) 的判定顺序过栏目标签、可实跑性和「不写」清单，最后才用分数排序。当前按同一原文 URL 去重。
+
+管理旧科技热点清单时，从项目根目录运行以下命令。
 
 ```bash
 uv sync --locked --extra news-video
@@ -39,6 +66,10 @@ uv sync --locked --extra news-video
 `news unsubscribe "名称"` 暂停该源；再次用原名称、原地址订阅即可恢复。订阅和候选历史写入 `data/outputs/tech-news/subscriptions.db`。重复拉取、服务器返回 304 和进程重启都会保留首次发现时间。首次同步也会读到旧闻，自动选题只把发布时间在过去两小时内的候选送入选题队列。已排队的事件可在后续轮次继续处理。
 
 ## 在 Orca 会话确认选题
+
+在旧科技新闻工作台的「新送审选题的默认项目」选择创作项目并保存。已有选题会继续使用原来的项目。对显示「待确认项目」的旧选题，在该条选题下选择项目并认领，之后可重试制作。已入库的历史稿包会用原文 URL 和稿包编号核对归属。多个项目留下冲突记录时工作台会提示核对。
+
+命令行可运行 `ai-ops news bind-project --topic-id 12` 设置新选题默认项目，或运行 `ai-ops news claim-project 选题编号 --topic-id 12` 认领已有选题。也可在 `news offer`、`news produce`、`news review` 加 `--topic-id 12`。送审后的项目归属固定，后台制作首先核对项目，随后才截图、调用模型和写入草稿。
 
 本机「AI 商业本体论」群有科技选题、商业本体研究员、商业案例核验员和科技主笔四位成员。日常送审入口是「科技选题」主会话。[群内分工与案例流程](ai-business-ontology.md)
 

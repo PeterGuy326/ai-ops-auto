@@ -31,8 +31,12 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from starlette.middleware.base import BaseHTTPMiddleware
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from ..config import AGENT_V1_SCOPES, HUMAN_APPROVAL_SCOPES, PrincipalType, settings
+from ..core.models import CreatorConnection
+from .dependencies import get_session
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +65,7 @@ class Principal:
     principal_id: str
     type: PrincipalType
     scopes: frozenset[str]
+    project_id: int | None = None
 
     @property
     def principal_type(self) -> PrincipalType:
@@ -79,7 +84,7 @@ def _bearer_unauthorized() -> HTTPException:
     )
 
 
-def _authenticate_bearer_token(token: str) -> Principal:
+def _authenticate_bearer_token(token: str, db: Session) -> Principal:
     """Resolve one raw bearer token against configured SHA-256 verifiers.
 
     Every configured verifier is compared even after a match.  This avoids
@@ -106,6 +111,24 @@ def _authenticate_bearer_token(token: str) -> Principal:
 
     # Settings validation guarantees unique hashes. Requiring exactly one match
     # also fails closed if a test or embedding process bypasses that validator.
+    if token.startswith("aoc_"):
+        # A draft generation may run for minutes. Release the verification
+        # connection before the route awaits a model or returns a stream.
+        with Session(bind=db.get_bind(mapper=CreatorConnection)) as verifier:
+            connection = verifier.execute(
+                select(CreatorConnection.id, CreatorConnection.topic_id,
+                       CreatorConnection.revoked_at, CreatorConnection.permissions)
+                .where(CreatorConnection.token_sha256 == candidate_hash)
+            ).one_or_none()
+        if connection is not None:
+            if connection.revoked_at is not None:
+                raise _bearer_unauthorized()
+            permissions = {"read": "creator:read", "create": "content:stage", "revise": "creator:revise",
+                           "model": "creator:model", "remote": "creator:remote", "publish_wechat": "creator:publish_wechat"}
+            return Principal(
+                principal_id=f"creator/{connection.id}", type="agent", project_id=connection.topic_id,
+                scopes=frozenset(permissions[p] for p in connection.permissions if p in permissions),
+            )
     if matched is None or match_count != 1:
         raise _bearer_unauthorized()
     if matched.type != "human" and HUMAN_APPROVAL_SCOPES.intersection(matched.scopes):
@@ -120,6 +143,7 @@ def _authenticate_bearer_token(token: str) -> Principal:
 
 def authenticate(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: Session = Depends(get_session),
 ) -> Principal:
     """Authenticate Agent contract v1 strictly through ``Authorization: Bearer``.
 
@@ -128,7 +152,7 @@ def authenticate(
     """
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _bearer_unauthorized()
-    return _authenticate_bearer_token(credentials.credentials)
+    return _authenticate_bearer_token(credentials.credentials, db)
 
 
 def require_scopes(*required_scopes: str):
@@ -174,6 +198,12 @@ def require_local_admin_browser(request: Request) -> None:
     denied = HTTPException(status_code=403, detail="此入口需要在本机工作台打开")
     if not getattr(request.state, "desktop_login", False) or not settings.api_key:
         raise denied
+    require_loopback_browser(request)
+
+
+def require_loopback_browser(request: Request) -> None:
+    """File paths refer to this machine, only accept its same-origin browser."""
+    denied = HTTPException(status_code=403, detail="此入口需要在本机工作台打开")
     server = request.scope.get("server")
     if not (server and server[0] in {"127.0.0.1", "::1"} and request.client
             and _is_loopback_host(request.client.host)):

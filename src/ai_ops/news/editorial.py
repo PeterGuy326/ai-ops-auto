@@ -36,20 +36,20 @@ class Editions(BaseModel):
     cards: list[Card] = Field(min_length=3, max_length=6)
 
 
-async def structured(model, system, payload):
-    driver = PiDriver()
+async def structured(model, system, payload, *, driver=None, **options):
+    driver = driver or PiDriver()
     prompt = json.dumps(payload, ensure_ascii=False)
     schema = json.dumps(model.model_json_schema(), ensure_ascii=False)
     system += "\n仅返回符合以下 schema 的 JSON：" + schema
     for attempt in range(2):
-        raw = await driver.complete(system, prompt)
+        raw = await driver.complete(system, prompt, **options)
         if raw.startswith("```"):
             raw = raw.partition("\n")[2].removesuffix("```").strip()
         try:
             return model.model_validate_json(raw)
         except ValidationError as exc:
             if attempt:
-                raise ValueError("Pi 输出两次未通过内容格式校验") from None
+                raise ValueError("模型输出两次未通过内容格式校验") from None
             issues = [(e["loc"], e["type"]) for e in exc.errors(include_input=False)]
             prompt += f"\n上一轮字段校验失败，请重新生成完整 JSON，修正 {issues}"
 
@@ -136,7 +136,7 @@ async def _adapt(article: ArticleCopy, common: dict, style: dict, stats: dict) -
     return Editions(wechat=article, **result.model_dump())
 
 
-def performance(days: int = 30, *, since: datetime | None = None) -> dict:
+def performance(days: int = 30, *, since: datetime | None = None, topic_id: int | None = None) -> dict:
     from sqlalchemy import select
     from ..core.db import session_scope
     from ..core.enums import JobStatus
@@ -144,7 +144,7 @@ def performance(days: int = 30, *, since: datetime | None = None) -> dict:
 
     # Window-aligned task-bound observations; one observation per successful job.
     with session_scope() as session:
-        rows = session.execute(
+        query = (
             select(
                 Article.extra,
                 PublishJob.platform,
@@ -173,7 +173,10 @@ def performance(days: int = 30, *, since: datetime | None = None) -> dict:
                 .astimezone(UTC)
                 .replace(tzinfo=None),
             )
-        ).all()
+        )
+        if topic_id is not None:
+            query = query.where(Article.topic_id == topic_id)
+        rows = session.execute(query).all()
     groups = {}
     for extra, platform, account, views, likes, comments, shares in rows:
         if not extra or "_tech_news" not in extra:
@@ -201,7 +204,10 @@ def performance(days: int = 30, *, since: datetime | None = None) -> dict:
             for metric, value in zip(
                 ("views", "likes", "comments", "shares"), (views, likes, comments, shares)
             ):
-                g[metric] += value or 0
+                if value is None:
+                    g[metric] = None
+                elif g[metric] is not None:
+                    g[metric] += value
     for g in groups.values():
         if not g["observed"]:
             g.update(dict.fromkeys(("views", "likes", "comments", "shares"), None))

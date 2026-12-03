@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from ..agent_contract.schemas import (
     MAX_CONTRACT_REQUEST_BODY_BYTES,
@@ -37,6 +38,8 @@ from ..agent_contract.schemas import (
     StageContentResponse,
 )
 from ..agent_contract.service import AgentContractError, AgentControlPlane
+from ..agent_contract.creation import CreatorControlPlane, WorkbenchModelError
+from ..agent_contract import creation_schemas as creation
 from ..config import (
     SCOPE_APPROVAL_DECIDE,
     SCOPE_APPROVAL_READ,
@@ -48,7 +51,7 @@ from ..config import (
     SCOPE_PLAN_CREATE,
     SCOPE_SCHEDULE_CREATE,
 )
-from .auth import Principal, require_scopes
+from .auth import Principal, authenticate, require_scopes
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +210,7 @@ class AgentV1Route(APIRoute):
                         "internal_error",
                         "The request could not be completed",
                     )
-                if exc.status_code >= 500:
+                if exc.status_code >= 500 and not isinstance(exc, WorkbenchModelError):
                     return _error_response(
                         exc.status_code,
                         "internal_error",
@@ -282,6 +285,92 @@ def get_agent_control_plane() -> AgentControlPlane:
 # names reference the same dependency key, so FastAPI overrides work with
 # either import without creating a second service factory.
 get_control_plane = get_agent_control_plane
+
+
+def get_creator_control_plane() -> CreatorControlPlane:
+    return CreatorControlPlane()
+
+
+Creator = Annotated[Principal, Depends(authenticate)]
+CreatorService = Annotated[CreatorControlPlane, Depends(get_creator_control_plane)]
+
+
+@router.post("/creation/projects/{topic_id}/images", responses=_ERROR_RESPONSES,
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+             }}})
+async def upload_article_image(topic_id: PositivePathIdentifier, request: Request, principal: Creator,
+                               service: CreatorService) -> creation.UploadedArticleImage:
+    from ..agent_contract.creation import project_for
+    from ..content.markdown_images import MAX_ARTICLE_IMAGE_BYTES
+
+    project_for(principal, topic_id, "content:stage")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_ARTICLE_IMAGE_BYTES:
+            raise AgentContractError("image_too_large", "单张配图超过导入大小限制", status_code=413)
+        data.extend(chunk)
+    return await run_in_threadpool(service.upload_article_image, principal, topic_id, bytes(data))
+
+
+@router.post("/creation/projects", responses=_ERROR_RESPONSES)
+def list_projects(data: creation.ProjectsRequest, principal: Creator, service: CreatorService) -> creation.Projects:
+    return service.list_projects(principal)
+
+
+@router.post("/creation/context", responses=_ERROR_RESPONSES)
+def writing_context(data: creation.ContextRequest, principal: Creator, service: CreatorService) -> creation.WritingContext:
+    return service.get_writing_context(principal, data)
+
+
+@router.post("/creation/drafts/search", responses=_ERROR_RESPONSES)
+def list_drafts(data: creation.ListDraftsRequest, principal: Creator, service: CreatorService) -> creation.DraftPage:
+    return service.list_drafts(principal, data)
+
+
+@router.post("/creation/drafts/read", responses=_ERROR_RESPONSES)
+def read_draft(data: creation.DraftRequest, principal: Creator, service: CreatorService) -> creation.DraftDetail:
+    return service.get_draft(principal, data)
+
+
+@router.post("/creation/drafts/propose", responses=_ERROR_RESPONSES)
+def propose_revision(data: creation.RevisionRequest, principal: Creator, service: CreatorService,
+                     idempotency_key: IdempotencyKey) -> creation.RevisionResponse:
+    return service.propose_revision(principal, data, idempotency_key)
+
+
+@router.post("/creation/drafts/generate", responses=_ERROR_RESPONSES)
+async def generate_draft(data: creation.GenerateDraftRequest, principal: Creator, service: CreatorService,
+                         idempotency_key: IdempotencyKey) -> creation.CreatedDraft:
+    return await service.generate_draft(principal, data, idempotency_key)
+
+
+@router.post("/creation/drafts/optimize", responses=_ERROR_RESPONSES)
+async def optimize_draft(data: creation.OptimizeDraftRequest, principal: Creator, service: CreatorService,
+                         idempotency_key: IdempotencyKey) -> creation.RevisionResponse:
+    return await service.optimize_draft(principal, data, idempotency_key)
+
+
+@router.post("/creation/wechat/accounts", responses=_ERROR_RESPONSES)
+def publication_accounts(data: creation.ProjectRequest, principal: Creator, service: CreatorService) -> creation.WechatAccounts:
+    return service.list_publication_accounts(principal, data)
+
+
+@router.post("/creation/drafts/import-file", responses=_ERROR_RESPONSES)
+def import_article_file(data: creation.ArticleFileRequest, principal: Creator, service: CreatorService,
+                        idempotency_key: IdempotencyKey) -> creation.CreatedDraft:
+    return service.import_article_file(principal, data, idempotency_key)
+
+
+@router.post("/creation/wechat/publish", responses=_ERROR_RESPONSES)
+async def publish_wechat(data: creation.PublishWechatRequest, principal: Creator, service: CreatorService,
+                         idempotency_key: IdempotencyKey) -> creation.WechatPublication:
+    return await service.publish_wechat_article(principal, data, idempotency_key)
+
+
+@router.post("/creation/wechat/status", responses=_ERROR_RESPONSES)
+async def publication_status(data: creation.PublicationLookup, principal: Creator, service: CreatorService) -> creation.WechatPublication:
+    return await service.get_publication_status(principal, data)
 
 
 @router.post(

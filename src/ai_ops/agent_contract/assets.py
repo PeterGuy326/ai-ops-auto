@@ -351,6 +351,10 @@ def inspect_import_asset_size(
     """
 
     limit = _validated_max_bytes(max_bytes)
+    if os.name == "nt":
+        from .windows_media import import_reader
+        with import_reader(source, import_root, limit) as (_, size, _relative):
+            return size
     authorized_root = _validated_root(import_root, create=False, purpose="import")
     _, source_relative = _source_relative_path(source, authorized_root)
     try:
@@ -747,8 +751,16 @@ def import_asset_to_vault(
     only reuse (never overwrite) an already verified digest path.
     """
 
-    _require_secure_dir_fd()
     limit = _validated_max_bytes(max_bytes)
+    if os.name == "nt":
+        from .windows_media import import_reader, store_stream
+        incoming = Path(import_root).expanduser().resolve()
+        destination = Path(vault_root).expanduser().resolve()
+        if incoming.is_relative_to(destination) or destination.is_relative_to(incoming):
+            raise AssetVaultConfigurationError("asset import and vault roots must not overlap")
+        with import_reader(source, import_root, limit) as (reader, _, relative):
+            return store_stream(reader, _safe_storage_suffix(relative), vault_root=vault_root, max_bytes=limit)
+    _require_secure_dir_fd()
     authorized_root = _validated_root(import_root, create=False, purpose="import")
     destination_root = _validated_root(vault_root, create=True, purpose="vault")
     if (
@@ -977,6 +989,18 @@ def _open_vaulted_asset_fd(
     )
 
 
+def _verify_completed_vault_read(opened: _OpenedVaultedAssetFD, total: int, sha256: str) -> None:
+    after = os.fstat(opened.file_fd)
+    entry = os.stat(opened.vault_path, follow_symlinks=False)
+    if not (
+        _same_open_file(opened.opened_stat, after, total)
+        and _same_inode(entry, after)
+        and total == opened.expected_size
+        and sha256 == opened.sha256
+    ):
+        raise AssetIntegrityError("vaulted asset failed integrity verification")
+
+
 def open_verified_vaulted_asset(
     asset: VaultedAsset,
     *,
@@ -991,6 +1015,9 @@ def open_verified_vaulted_asset(
     it would introduce a symlink/inode replacement race.
     """
 
+    if os.name == "nt":
+        from .windows_media import open_verified
+        return open_verified(asset, vault_root, max_bytes)
     limit = _validated_max_bytes(max_bytes)
     opened = _open_vaulted_asset_fd(
         asset,
@@ -1008,11 +1035,7 @@ def open_verified_vaulted_asset(
             if total > limit:
                 raise AssetTooLargeError("asset exceeds the configured size limit")
             digest.update(chunk)
-        after = os.fstat(handle.fileno())
-        if not _same_open_file(opened.opened_stat, after, total):
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
-        if total != opened.expected_size or digest.hexdigest() != opened.sha256:
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
+        _verify_completed_vault_read(opened, total, digest.hexdigest())
         handle.seek(0)
     except AssetVaultError:
         if handle is not None:
@@ -1068,6 +1091,20 @@ def copy_verified_vaulted_asset(
     """
 
     limit = _validated_max_bytes(max_bytes)
+    if os.name == "nt":
+        from contextlib import closing
+        with closing(open_verified_vaulted_asset(asset, vault_root=vault_root, max_bytes=limit)) as source:
+            try:
+                target = os.fstat(destination_fd)
+                if (not stat.S_ISREG(target.st_mode) or target.st_size or
+                        os.lseek(destination_fd, 0, os.SEEK_CUR) or
+                        _same_inode(target, os.fstat(source.handle.fileno()))):
+                    raise ValueError
+            except (OSError, TypeError, ValueError):
+                raise AssetVaultStorageError("verified asset destination is invalid") from None
+            while chunk := source.handle.read(_COPY_CHUNK_BYTES):
+                _write_all(destination_fd, chunk)
+            return VaultedAsset(source.sha256, source.size_bytes, source.vault_path)
     opened = _open_vaulted_asset_fd(
         asset,
         vault_root=vault_root,
@@ -1097,11 +1134,7 @@ def copy_verified_vaulted_asset(
             digest.update(chunk)
             _write_all(destination_fd, chunk)
 
-        after = os.fstat(opened.file_fd)
-        if not _same_open_file(opened.opened_stat, after, total):
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
-        if total != opened.expected_size or digest.hexdigest() != opened.sha256:
-            raise AssetIntegrityError("vaulted asset failed integrity verification")
+        _verify_completed_vault_read(opened, total, digest.hexdigest())
         return VaultedAsset(
             sha256=opened.sha256,
             size_bytes=total,

@@ -369,6 +369,8 @@ def test_included_api_response_keeps_only_bounded_polling_metadata() -> None:
         "HTTP/2.0 200 OK\nX-RateLimit-Remaining: 1000000001\n\n{}",
         "HTTP/2.0 200 OK\nX-RateLimit-Reset: 10000000000\n\n{}",
     ],
+    ids=["empty", "missing-boundary", "bad-status", "bad-header", "oversized-header",
+         "duplicate-header", "signed-retry", "decimal-retry", "long-retry", "large-rate", "large-reset"],
 )
 def test_included_api_response_rejects_malformed_or_oversize_envelopes(payload: str) -> None:
     assert _included_api_response(payload) is None

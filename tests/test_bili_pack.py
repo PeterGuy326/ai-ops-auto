@@ -27,6 +27,31 @@ def _load_script():
 pack = _load_script()
 
 
+def test_stage_pack_posts_title_metadata_and_both_assets_once_per_version(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ai_ops.agent_contract.client import AgentContractClient
+
+    calls = []
+    def stage(client, request, key):
+        calls.append((request.model_dump(mode="json"), key))
+        return SimpleNamespace(content_id=7, content_digest="a" * 64)
+    monkeypatch.setattr(AgentContractClient, "stage_content", stage)
+    monkeypatch.setenv("AI_OPS_TOKEN", "pack-test-token-" * 3)
+    monkeypatch.setenv("AI_OPS_URL", "http://127.0.0.1:8000")
+    (tmp_path / "video.mp4").write_bytes(b"test video")
+    (tmp_path / "cover.jpg").write_bytes(b"test cover")
+    script = _script()
+    path = _write_script(tmp_path, script)
+    command = ["stage", "--topic", "2", "--out", str(tmp_path), "--script", str(path)]
+    assert pack.main(command) == 0 and pack.main(command) == 0
+    request, key = calls[0]
+    assert calls[1][1] == key and request["title"] == script["title"] and request["body"] == script["desc"]
+    assert request["extra"] == {"tags": script["tags"], "bilibili_tid": script["tid"]}
+    assert [a["asset_type"] for a in request["assets"]] == ["video", "image"]
+    (tmp_path / "cover.jpg").write_bytes(b"changed cover")
+    assert pack.main(command) == 0 and calls[2][1] != key
+
+
 def _script(slides: int = 3) -> dict:
     return {
         "title": "测试标题",

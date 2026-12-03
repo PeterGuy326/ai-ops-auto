@@ -496,6 +496,8 @@ class DouyinOpenApiPublisher(PublisherBase):
 
     platform = Platform.DOUYIN
     kind = PublisherKind.DOUYIN_OPEN_API
+    supports_metrics = True
+    reports_daily_totals = True
     # No exact renderer projection is audited for this canary: the Agent
     # planner must fail closed for DOUYIN rather than guess the payload.
     agent_contract_renderer_descriptor = None
@@ -518,6 +520,26 @@ class DouyinOpenApiPublisher(PublisherBase):
             transport=self._transport,
             headers={"User-Agent": "ai-ops-auto-douyin-open-api/0.1"},
         )
+
+    async def collect_metrics(self, post_id: str, post_url: str | None, credential: dict) -> dict:
+        from .video_metrics import read_json, unavailable, work_counts
+
+        if not post_id or not credential.get("open_id") or not credential.get("access_token"):
+            return {"skipped": True, "reason_code":"credential"}
+        async with self._client(15) as client:
+            payload = await read_json(client, "/data/external/item/base/",
+                                      params={"open_id": credential["open_id"], "item_id": post_id},
+                                      headers={"access-token": credential["access_token"]})
+        data = payload.get("data")
+        if not isinstance(data, dict) or type(data.get("error_code")) is not int or data["error_code"] != 0:
+            return unavailable(payload)
+        counts = data.get("result")
+        if not isinstance(counts, dict) or any(counts.get(k) is None for k in
+                                                ("total_play", "total_like", "total_comment", "total_share")):
+            return {"skipped": True}
+        return work_counts(counts, {"views": "total_play", "likes": "total_like",
+                                    "comments": "total_comment", "shares": "total_share"},
+                           source="douyin.item.base", post_id=post_id, period="daily_refresh")
 
     async def _post_for_json(
         self,

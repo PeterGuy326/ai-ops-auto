@@ -56,6 +56,7 @@ from pathlib import Path
 import re
 
 from ..config import settings
+from ..core.private_files import protect_private_path
 from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.receipts import write_publish_receipt
@@ -139,7 +140,7 @@ def _clean_output(value: bytes | str | None) -> str:
     else:
         text = value or ""
     # tqdm rewrites one line with carriage returns; keep each final state.
-    return text.replace("\r", "\n")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _validated_metadata(content: PublishContent) -> dict[str, object]:
@@ -299,7 +300,10 @@ class BilibiliToolPublisher(PublisherBase):
             venv = self._venv_dir(account_id)
         except (OSError, ValueError):
             return None
-        binary = venv / ("Scripts" if os.name == "nt" else "bin") / Path(self.binary).name
+        name = Path(self.binary).name
+        if os.name == "nt" and not Path(name).suffix:
+            name += ".exe"
+        binary = venv / ("Scripts" if os.name == "nt" else "bin") / name
         if not binary.is_file() or binary.is_symlink() or not os.access(binary, os.X_OK):
             return None
         return str(binary)
@@ -460,7 +464,7 @@ class BilibiliToolPublisher(PublisherBase):
             )
             return False
         try:
-            cookie_file.chmod(0o600)
+            protect_private_path(cookie_file)
             payload = json.loads(cookie_file.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
             self.last_login_error = "B站 cookie 文件不可读或不是合法 JSON"

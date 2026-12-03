@@ -16,11 +16,16 @@ from ai_ops.demo.backends import FAKE_PUBLISHER_KIND
 from ai_ops.publishers.registry import default_registry
 
 
-def _forbid_network(monkeypatch) -> None:
+@pytest.fixture
+def offline_runner(monkeypatch):
     def fail_connect(*args, **kwargs):
         raise AssertionError("offline demo attempted a network connection")
 
-    monkeypatch.setattr(socket.socket, "connect", fail_connect)
+    with asyncio.Runner() as runner:
+        # Windows creates a loopback wakeup socket while constructing the event loop.
+        runner.get_loop()
+        monkeypatch.setattr(socket.socket, "connect", fail_connect)
+        yield runner
 
 
 def _without_storage(summary) -> dict:
@@ -29,8 +34,7 @@ def _without_storage(summary) -> dict:
     return payload
 
 
-def test_offline_demo_runs_full_chain_without_network_or_credentials(monkeypatch):
-    _forbid_network(monkeypatch)
+def test_offline_demo_runs_full_chain_without_network_or_credentials(monkeypatch, offline_runner):
     monkeypatch.setattr(
         default_registry,
         "resolve",
@@ -48,7 +52,7 @@ def test_offline_demo_runs_full_chain_without_network_or_credentials(monkeypatch
     monkeypatch.setattr(notify_module, "publish_failed", fail_external_hook)
     monkeypatch.setattr(metrics_module, "schedule_after_publish", fail_external_hook)
 
-    summary = asyncio.run(run_offline_demo())
+    summary = offline_runner.run(run_offline_demo())
 
     assert summary.synthetic is True
     assert summary.ok is True
@@ -82,18 +86,17 @@ def test_offline_demo_runs_full_chain_without_network_or_credentials(monkeypatch
     assert "离线演示：PASS" in summary.to_human_text()
 
 
-def test_explicit_demo_database_is_durable_and_repeatable(tmp_path, monkeypatch):
-    _forbid_network(monkeypatch)
+def test_explicit_demo_database_is_durable_and_repeatable(tmp_path, offline_runner, assert_private_file):
     first_path = tmp_path / "first.sqlite3"
     second_path = tmp_path / "second.sqlite3"
 
-    first = asyncio.run(run_offline_demo(first_path))
-    second = asyncio.run(run_offline_demo(second_path))
+    first = offline_runner.run(run_offline_demo(first_path))
+    second = offline_runner.run(run_offline_demo(second_path))
 
     assert first_path.is_file()
     assert second_path.is_file()
-    assert first_path.stat().st_mode & 0o077 == 0
-    assert second_path.stat().st_mode & 0o077 == 0
+    assert_private_file(first_path)
+    assert_private_file(second_path)
     assert not list(tmp_path.glob(".ai-ops-offline-demo-*"))
     assert first.storage.database_path == str(first_path)
     assert first.storage.retained is True
@@ -235,8 +238,8 @@ def test_demo_error_paths_do_not_use_global_exception_telemetry(monkeypatch):
 def test_concurrent_demos_keep_database_lock_and_receipt_state_isolated(
     tmp_path,
     monkeypatch,
+    offline_runner,
 ):
-    _forbid_network(monkeypatch)
 
     async def run_both():
         return await asyncio.gather(
@@ -244,7 +247,7 @@ def test_concurrent_demos_keep_database_lock_and_receipt_state_isolated(
             run_offline_demo(tmp_path / "concurrent-b.sqlite3"),
         )
 
-    first, second = asyncio.run(run_both())
+    first, second = offline_runner.run(run_both())
 
     assert first.review.passed is True
     assert second.review.passed is True

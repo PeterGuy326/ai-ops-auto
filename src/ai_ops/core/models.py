@@ -82,6 +82,94 @@ class Article(Base):
     publication_plans: Mapped[list["PublicationPlan"]] = relationship(back_populates="article")
 
 
+class EditionExport(Base):
+    __tablename__ = "edition_exports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"))
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    title: Mapped[str] = mapped_column(String(256))
+    version: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class WritingVoice(Base):
+    __tablename__ = "writing_voices"
+
+    topic_id: Mapped[Optional[int]] = mapped_column(ForeignKey("topics.id"), nullable=True)
+    version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    rules: Mapped[str] = mapped_column(Text)
+    sources: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class CreatorConnection(Base):
+    """Revocable single-project creator grant. The stored verifier never contains the token."""
+
+    __tablename__ = "creator_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("topics.id"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    permissions: Mapped[list] = mapped_column(JSON)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    first_connected_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class ArticleEditorial(Base):
+    """Private editing history, kept outside the publishable article payload."""
+
+    __tablename__ = "article_editorial"
+
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"), primary_key=True)
+    record: Mapped[dict] = mapped_column(JSON)
+
+
+class ProjectWritingProfile(Base):
+    __tablename__ = "project_writing_profiles"
+
+    topic_id: Mapped[int] = mapped_column(ForeignKey("topics.id"), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(Integer)
+
+
+class WritingTemplate(Base):
+    __tablename__ = "writing_templates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    settings: Mapped[dict] = mapped_column(JSON)
+
+
+class CandidateAnglePlan(Base):
+    __tablename__ = "candidate_angle_plans"
+
+    topic_id: Mapped[int] = mapped_column(ForeignKey("topics.id"), primary_key=True)
+    candidate_id: Mapped[str] = mapped_column(String(160), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(64))
+    plan: Mapped[dict] = mapped_column(JSON)
+    article_id: Mapped[Optional[int]] = mapped_column(ForeignKey("articles.id"), nullable=True)
+    selection_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class WritingVoiceTrial(Base):
+    __tablename__ = "writing_voice_trials"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    topic_id: Mapped[int] = mapped_column(ForeignKey("topics.id"))
+    variants: Mapped[list] = mapped_column(JSON)
+    choice: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+
+
+class DismissedVoiceRule(Base):
+    __tablename__ = "dismissed_voice_rules"
+
+    topic_id: Mapped[int] = mapped_column(ForeignKey("topics.id"), primary_key=True)
+    rule_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
 class Asset(Base):
     __tablename__ = "assets"
     __table_args__ = (
@@ -113,6 +201,13 @@ class Asset(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
+    __table_args__ = (
+        Index("uq_accounts_platform_identifier", "platform", "platform_identifier", unique=True),
+        # Publisher login directories and approved targets are scoped by account ID.
+        {"sqlite_autoincrement": True},
+    )
+
+    platform_identifier: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     platform: Mapped[Platform] = mapped_column(String(32))
@@ -372,6 +467,20 @@ class PublishJob(Base):
     metrics_collection_tasks: Mapped[list["MetricsCollectionTask"]] = relationship(
         back_populates="job"
     )
+    observations: Mapped[list["PublicationObservation"]] = relationship(order_by="PublicationObservation.id.desc()")
+
+
+class PublicationObservation(Base):
+    """Operator evidence for a specific job, independent of automated receipts."""
+
+    __tablename__ = "publication_observations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("publish_jobs.id"), index=True)
+    visibility: Mapped[str] = mapped_column(String(32))
+    evidence: Mapped[str] = mapped_column(Text)
+    post_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
 class MetricsCollectionTask(Base):
@@ -493,9 +602,22 @@ class MetricsCollectionTask(Base):
     job: Mapped["PublishJob"] = relationship(back_populates="metrics_collection_tasks")
 
 
+class TikTokInboxTransfer(Base):
+    __tablename__ = "tiktok_inbox_transfers"
+    __table_args__ = (UniqueConstraint("article_id", "account_id", "sha256", name="uq_tiktok_inbox_delivery"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"))
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    sha256: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(32))
+    transfer_id: Mapped[Optional[str]] = mapped_column(String(192))
+
+
 class Metrics(Base):
     __tablename__ = "metrics"
     __table_args__ = (
+        UniqueConstraint("creator_observation_key", name="uq_metrics_creator_observation"),
         UniqueConstraint(
             "agent_operation_id",
             name="uq_metrics_agent_operation_id",
@@ -541,10 +663,18 @@ class Metrics(Base):
         nullable=True,
     )
     collected_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
-    likes: Mapped[int] = mapped_column(Integer, default=0)
-    comments: Mapped[int] = mapped_column(Integer, default=0)
-    shares: Mapped[int] = mapped_column(Integer, default=0)
+    creator_observation_key: Mapped[Optional[str]] = mapped_column(String(64))
+    likes: Mapped[Optional[int]] = mapped_column(Integer().evaluates_none(), default=0)
+    comments: Mapped[Optional[int]] = mapped_column(Integer().evaluates_none(), default=0)
+    shares: Mapped[Optional[int]] = mapped_column(Integer().evaluates_none(), default=0)
     views: Mapped[int] = mapped_column(Integer, default=0)
+
+    @property
+    def engagement(self) -> int | None:
+        if self.likes is None or self.comments is None or self.shares is None:
+            return None
+        return self.likes + self.comments + self.shares
+
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
     # 采集来源标签（Round 6, TD-Z3-followup-2 / TD-P0-debt2）：
     #   - "initial"  = worker._persist_initial_metrics 落第一份发布快照（≈ finished_at）

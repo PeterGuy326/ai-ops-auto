@@ -181,6 +181,23 @@ def test_distribute_does_not_select_unhealthy_accounts(session, topic):
     assert [job.account_id for job in jobs] == [healthy.id]
 
 
+def test_explicit_and_automatic_distribution_stay_in_project(session, topic):
+    other = Topic(name="另一个创作项目")
+    session.add(other)
+    session.flush()
+    mine = _acc(session, Platform.DOUYIN, "本项目")
+    theirs = _acc(session, Platform.DOUYIN, "其他项目")
+    legacy = _acc(session, Platform.DOUYIN, "旧未归属账号")
+    mine.topic_id, theirs.topic_id = topic.id, other.id
+    article = dist.stage_to_library(session, topic_id=topic.id, title="本项目稿件",
+                                    content_type=ContentType.VIDEO, target_platforms=[Platform.DOUYIN])
+    dist.approve(session, article.id)
+    with pytest.raises(ValueError, match="其他项目"):
+        dist.distribute(session, article.id, account_ids=[mine.id, theirs.id])
+    assert article.status == ArticleStatus.READY
+    assert {j.account_id for j in dist.distribute(session, article.id)} == {mine.id, legacy.id}
+
+
 def test_explicit_unhealthy_account_is_rejected(session, topic):
     art = dist.stage_to_library(
         session,

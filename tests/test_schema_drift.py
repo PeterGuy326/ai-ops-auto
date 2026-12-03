@@ -391,6 +391,17 @@ def test_safe_init_adopts_only_exact_current_create_all_schema(
         assert session.query(Topic).filter_by(name="legacy-row").one().name == "legacy-row"
 
 
+def test_safe_init_refuses_unversioned_sqlite_with_reusable_account_ids(production_session_on_tmp):
+    _, engine = production_session_on_tmp
+    _run_alembic_command("upgrade", "92c3e5f709ab")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE alembic_version")
+
+    with pytest.raises(db_mod.DatabaseSchemaError, match="AUTOINCREMENT"):
+        db_mod.init_db()
+    assert not inspect(engine).has_table("alembic_version")
+
+
 def test_safe_init_refuses_partial_unversioned_business_schema_without_mutation(
     production_session_on_tmp,
 ):

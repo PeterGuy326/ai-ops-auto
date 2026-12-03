@@ -343,3 +343,26 @@ def test_health_enters_through_official_root(tmp_path, monkeypatch, state, after
     assert health.value == expected
     assert page.goto.await_args.args == ("https://mp.weixin.qq.com/",)
     ctx.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("matches", [False, True])
+def test_reviewed_wechat_checks_rendered_copy_before_draft_save(monkeypatch, matches):
+    from ai_ops.config import settings
+
+    monkeypatch.setattr(settings, "wechat_mp_reviewed_draft_enabled", True)
+    publisher = WechatMpPublisher()
+    content = _content().model_copy(update={"exact_approval": True})
+    assert publisher.render_agent_contract_payload(content)["delivery"] == "draft_only"
+    root = _build_mock_editor_root()
+    loc = _build_mock_locator()
+    loc.first.evaluate = AsyncMock(side_effect=[None, matches])
+    loc.first.input_value = AsyncMock(return_value=content.title)
+    root.locator = MagicMock(return_value=loc)
+    result = asyncio.run(publisher._do_publish(_build_mock_page(root), content))
+    assert not result.success and not result.retryable
+    if matches:
+        assert result.raw_response["stage"] == "draft_only"
+        assert result.platform_post_id == "999"
+    else:
+        assert "获批稿不同" in result.error
+        loc.first.click.assert_not_awaited()

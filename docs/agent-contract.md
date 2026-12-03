@@ -321,7 +321,7 @@ deterministic without loading a job's full metric history into service memory.
 `ai-ops-mcp` 把 `/v1` 暴露成本地 stdio MCP tools。它通过 `AgentContractClient` 访问 HTTP API，
 不直接使用 Python service 或数据库，因此 HTTP DTO、scope、幂等账本和错误语义仍是唯一契约真相。
 
-MCP 只公布 7 个 Agent 工具：
+The default operations profile exposes seven tools.
 
 | MCP tool | v1 operation |
 |---|---|
@@ -350,6 +350,31 @@ for MCP protocol messages. See [MCP Agent bridge](mcp.md) for Codex setup, side-
 and operational limitations.
 
 ## Python and CLI clients
+
+### Project-scoped authoring
+
+Local creator clients use the same stdio executable with `AI_OPS_MCP_PROFILE=creator`.
+Issue and revoke a project grant in the authenticated project settings. The server stores its
+token verifier, project and chosen permissions, and authenticates each new request. A creator
+grant can identify its project and read its writing rules. Draft access, creation and revision
+suggestions require the selected permissions. A revision grant includes draft reading.
+
+| Tool | HTTP method and path | Request |
+|---|---|---|
+| `list_projects` | POST `/v1/creation/projects` | Empty object |
+| `get_writing_context` | POST `/v1/creation/context` | Project ID and optional voice version |
+| `list_drafts` | POST `/v1/creation/drafts/search` | Project ID, optional title, inclusive creation dates in the workbench timezone, limit and before-ID cursor |
+| `get_draft` | POST `/v1/creation/drafts/read` | Project and article ID |
+| `stage_content` | POST `/v1/contents` | Project, title, full text and content type. Requires Idempotency-Key |
+| `propose_revision` | POST `/v1/creation/drafts/propose` | Project, article, base version, numbered paragraph replacements and optional voice version. Requires Idempotency-Key |
+
+The draft reader returns the complete original and paragraph numbers. Suggestions preserve
+the live draft text until the author finalizes in the workbench. Concurrent saves return
+`409 revision_conflict`. Reusing the same key with the same input returns the saved response.
+Creator credentials carry no publishing or approval scopes. The operations profile still
+uses the configured principals and its original v1 DTOs. [Creator setup](mcp.md#通过自己的-agent-写稿和改稿)
+
+### Calling the contract
 
 `AgentContractClient` exposes methods with the same operation names and returns
 the strict response DTOs. The script-oriented CLI is a thin wrapper around that
