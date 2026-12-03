@@ -184,7 +184,9 @@ def save_policy(topic_id: int, data: Policy, db: DB):
 def automation(topic_id: int, db: DB):
     with subscription_errors(), project_news.ledger(check_project(db, topic_id)) as ledger:
         policy = project_news.setting(ledger, "policy")
-        return project_automation.orca_status(policy["automation_id"])
+        poll = project_news.setting(ledger, "poll")
+        run = project_news.setting(ledger, "run")
+    return {**project_automation.orca_status(policy["automation_id"]), "poll": poll, "run": run}
 
 
 @router.post("/candidates/{candidate_id}/quick-draft")

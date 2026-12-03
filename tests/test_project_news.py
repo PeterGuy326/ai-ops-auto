@@ -242,4 +242,32 @@ def test_author_modes_and_empty_selection(client, monkeypatch):
     result = runner.invoke(cli, due)
     assert result.exit_code == 1
     assert client.get("/news/desk?topic_id=1").json()["poll"]["message"] == "今日无符合路线的题"
-    assert client.get("/news/automation?topic_id=1").json() == {"state":"unbound"}
+    assert client.get("/news/automation?topic_id=1").json()["state"] == "unbound"
+
+
+def test_news_review_gate_uses_shared_route_and_expires_on_route_change(client, monkeypatch):
+    from ai_ops.news import editorial_line
+
+    code = client.post("/news/candidates?topic_id=1",json={"title":"确认题"}).json()["id"]
+    route = f"/news/candidates/{code}"
+    assert client.patch(route+"?topic_id=1",json={"status":"approved"}).is_success
+
+    async def draft_model(schema, system, payload, **kwargs):
+        return schema(title="确认题母稿", body="经过人工确认的新闻草稿。")
+
+    async def review_model(schema, system, payload, **kwargs):
+        assert "系列与占比" in payload["设置"]["editorial_line"]
+        return schema(conforms=True, column=None, reason="已核对", suggestion="")
+
+    monkeypatch.setattr(editorial, "structured", draft_model)
+    monkeypatch.setattr("ai_ops.api.project_writing.generate", review_model)
+    article_id = client.post(route+"/quick-draft?topic_id=1").json()["article_id"]
+    detail = client.get(f"/articles/{article_id}").json()
+    review = f"/topics/1/writing-review/{article_id}"
+    assert client.post(review,json={"updated_at":detail["updated_at"]}).is_success
+    list_review = "/topics/1/writing-review"
+    assert client.get(list_review).json()["items"][0]["stale"] is False
+    before = editorial_line.read_line()
+    monkeypatch.setattr(editorial_line, "read_line", lambda: before + "\n审核新规则")
+    assert client.get(list_review).json()["items"][0]["stale"] is True
+    assert client.post(f"/articles/{article_id}/approve").status_code == 400

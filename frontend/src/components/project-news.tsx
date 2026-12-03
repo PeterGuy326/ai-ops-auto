@@ -152,7 +152,7 @@ function QuickDraft({topicId,item,reload}: {topicId:number;item:NewsCandidate;re
   }})
   const id = item.draft_id ?? draft.data?.article_id
   return <div className="space-y-2">
-    {id ? <Link className="link-button" to={`/articles/${id}?topic=${topicId}`}>预览本地母稿</Link>
+    {id ? <Link className="link-button" to={`/articles/${id}?topic=${topicId}&view=detail`}>预览本地母稿</Link>
       : <Button size="sm" disabled={draft.isPending} onClick={()=>draft.mutate()}>
         {draft.isPending ? "模型正在写母稿…" : "快速生成草稿"}</Button>}
     <QueryError error={draft.error}/>

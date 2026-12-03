@@ -59,7 +59,8 @@ def default_voice(db: Session, topic_id: int, context: dict) -> WritingVoice | N
 
 def is_project_news(article):
     extra = article.extra or {}
-    return bool(extra.get("project_news") or (extra.get("candidate_angle") or {}).get("candidate_id"))
+    candidate = extra.get("candidate_angle")
+    return bool(extra.get("project_news") or (isinstance(candidate, dict) and candidate.get("candidate_id")))
 
 
 def review_context(db, article):

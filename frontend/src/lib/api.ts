@@ -372,7 +372,7 @@ export const api = {
     request<NewsPolicy>(`/news/project-policy?topic_id=${id}`, {method:"PUT",body:JSON.stringify(policy)}),
   newsAutomation: (id:number) => request<{
     state: "unbound" | "disabled" | "enabled" | "unavailable"; agent?: string; schedule?: string
-    last?: number | string; last_status?: string; overdue?: boolean; workspace?: string
+    last?: number | string; last_status?: string; overdue?: boolean; workspace?: string; poll: NewsRun; run: NewsRun
   }>(`/news/automation?topic_id=${id}`),
   series: (id:number) => request<SeriesStats>(`/news/series?topic_id=${id}`),
   saveSeries: (topic:number,id:number,tags:string[]) =>
