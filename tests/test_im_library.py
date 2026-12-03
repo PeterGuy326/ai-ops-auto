@@ -3,6 +3,7 @@ import hashlib
 import json
 import socket
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
 
 import httpx
@@ -394,7 +395,7 @@ def test_explicit_material_reference_is_scoped_pinned_and_compared(owner, author
             topic_id=home, name="单项目创作连接",
             token_sha256=hashlib.sha256(token.encode()).hexdigest(), permissions=["read"],
         ))
-    with TestClient(app) as agent:
+    with closing(TestClient(app)) as agent:
         auth = {"Authorization": f"Bearer {token}"}
         assert agent.post("/v1/creation/projects", json={}, headers=auth).status_code == 200
         assert agent.get("/references", headers=auth).status_code == 401

@@ -27,7 +27,7 @@ function ReferenceCard({ entry }: { entry: SavedReference }) {
   const cover = safeSource(snapshot?.cover)
   return <Card>
     <CardHeader>
-      <CardTitle className="break-words">{referenceName(entry)}</CardTitle>
+      <CardTitle className="break-words"><h2>{referenceName(entry)}</h2></CardTitle>
       <p className="text-sm text-muted-foreground">
         {[entry.platform, snapshot?.author, entry.channel === "feishu" ? "飞书" : entry.channel,
           entry.received_at, referenceStatus[entry.status]].filter(Boolean).join(" · ")}
