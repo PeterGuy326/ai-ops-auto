@@ -1,12 +1,15 @@
 """IM control plane, with scoped bearer access and the existing protected admin browser."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..personal_im.base import AssistantEvent, SendRequest
 from ..personal_im.inbound import archive_assistant
+from ..personal_im.mobile import MobileShare, archive_share
 from ..personal_im.router import SendConflict, options, send
 from ..personal_im.store import Store
 from .auth import _bearer_scheme, authenticate, require_api_key
@@ -64,17 +67,20 @@ def messages(
 
 @router.post("/personal-im/inbound")
 def inbound(
-    body: AssistantEvent,
+    body: Annotated[AssistantEvent | MobileShare, Body(discriminator="channel")],
     response: Response,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_session),
     store: Store = Depends(personal_store),
 ):
     principal = authenticate(credentials, db)
-    if principal.type != "service" or not principal.has_scope(f"im:inbound:{body.channel}"):
+    expected_type = "human" if isinstance(body, MobileShare) else "service"
+    if principal.type != expected_type or not principal.has_scope(f"im:inbound:{body.channel}"):
         raise HTTPException(403, "该身份没有对应助手入站权限")
     response.headers["Cache-Control"] = "no-store"
     try:
+        if isinstance(body, MobileShare):
+            return archive_share(body, principal.principal_id, store)
         return archive_assistant(body, principal.principal_id, store)
     except SendConflict as exc:
         raise HTTPException(409, str(exc)) from None

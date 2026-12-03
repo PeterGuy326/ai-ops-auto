@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS taste_records (
     details TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS taste_records_window ON taste_records(occurred_at);
+CREATE TABLE IF NOT EXISTS mobile_shares (
+    id TEXT PRIMARY KEY,
+    principal TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
 """
 
 _COLUMNS = """

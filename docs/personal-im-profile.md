@@ -47,3 +47,7 @@ ai-ops profile status
 导入文件为 JSON 列表。每项包含 `id`、`action`（`collect`、`like`、`repost`）、带时区的 `occurred_at`、`url`、`title`，可附带 `author` 和 `topics`。无网络的测试可使用同格式的授权替身。知乎、B 站和头条的实时拉取依赖各自审核与官方账号能力。
 
 默认蒸馏到当日 UTC 零点之前的七天，显式传入边界可按当地周历执行。生成的 `peter-voice.json`、按作者分组的 `taste-*.json` 和 `topic-priority.json` 保存在 `DATA_DIR/personal-profile/styles/<版本>/`。每次产物按内容版本保留。含 `modes` 的文件兼容 `ai-ops news ... --style` 读入。工作台显示相邻时间窗的条目增量。本地调度可按周调用上述命令，定时任务须在实际主机设置。
+
+## iOS 分享
+
+安装及设备授权见 [iOS 分享扩展](../ios/CreatorShare/README.md)。链接归品味库，用户明确确认本人写的文本归语料库。服务器在同一事务记录分享原始数据和投影，用分享 UUID 识别重试。

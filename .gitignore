@@ -78,3 +78,5 @@ vendor/easel/web/frontend/dist/
 
 # Owner-only IM, share inbox and profile outputs.
 /data/personal-profile/
+/ios/CreatorShare/*.xcodeproj/
+/ios/CreatorShare/.build/

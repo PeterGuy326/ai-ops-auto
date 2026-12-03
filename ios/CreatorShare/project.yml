@@ -1,0 +1,42 @@
+name: CreatorShare
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    APP_GROUP_ID: group.local.creatorops.share
+targets:
+  CreatorShare:
+    type: application
+    platform: iOS
+    sources:
+      - App/SettingsApp.swift
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.creatorops.share
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/CreatorShare.entitlements
+    dependencies:
+      - target: ShareExtension
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Extension/ShareViewController.swift
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.creatorops.share.extension
+        INFOPLIST_FILE: Extension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extension/CreatorShare.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+schemes:
+  CreatorShare:
+    build:
+      targets:
+        CreatorShare: all
+        ShareExtension: all
