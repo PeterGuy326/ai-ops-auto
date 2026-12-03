@@ -120,6 +120,16 @@ def test_cli_providers_only_accept_message_receipts(monkeypatch):
     monkeypatch.setattr(dingtalk, "command", dt_response)
     assert dingtalk.DingTalk().send(dt_target, "--danger", "fixture").status == "unknown"
     assert "--content=--danger" in calls[0]
+    assert [call[2] for call in calls] == ["+send-to-group", "+messages-query-send-status"]
+    assert "--open-task-id=task" in calls[1]
+
+    def verified(args):
+        if args[2] == "+messages-query-send-status":
+            return 0, {"success": True, "result": {"sendStatus": "SUCCESS", "openMessageId": "new"}}
+        return 0, {"success": True, "result": {"openTaskId": "task"}}
+
+    monkeypatch.setattr(dingtalk, "command", verified)
+    assert dingtalk.DingTalk().send(dt_target, "text", "fixture").platform_id == "new"
     monkeypatch.setattr(dingtalk, "command", lambda *_: (0, {"ok": True, "result": {"openMessageId": "dt"}}))
     assert dingtalk.DingTalk().send(dt_target, "text", "fixture").platform_id == "dt"
     monkeypatch.setattr(dingtalk, "command", lambda *_: (1, {"error": {"code": "auth_required"}}))

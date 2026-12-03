@@ -22,10 +22,11 @@ class DingTalk:
 
     def send(self, target: Target, text: str, request_id: str) -> Receipt:
         group = target.kind == "group"
+        profile = "--profile=" + settings.im_dingtalk_profile
         result = command([
             "dws", "chat", "+send-to-group" if group else "+dm",
             ("--group=" if group else "--to=") + target.recipient,
-            "--content=" + text, "--profile=" + settings.im_dingtalk_profile,
+            "--content=" + text, profile,
             "--format", "json", "--yes",
         ])
         if isinstance(result, Receipt):
@@ -45,5 +46,23 @@ class DingTalk:
                 return Receipt("sent", "dws_message_receipt", message_id)
             task_id = identifier(details.get("openTaskId"))
             if task_id:
-                return Receipt("unknown", "dws_task_without_message_receipt", task_id)
+                return self.query_delivery(task_id, profile)
         return Receipt("unknown", "dws_no_message_receipt")
+
+    def query_delivery(self, task_id: str, profile: str) -> Receipt:
+        result = command([
+            "dws", "chat", "+messages-query-send-status",
+            "--open-task-id=" + task_id, profile, "--format", "json",
+        ])
+        if not isinstance(result, Receipt):
+            exit_code, payload = result
+            data = payload.get("data") or payload.get("result") or {}
+            if (exit_code == 0 and payload.get("ok") is not False
+                    and payload.get("success") is not False and isinstance(data, dict)):
+                status = str(data.get("sendStatus", "")).lower()
+                if status in {"failed", "fail"}:
+                    return Receipt("failed", "dws_delivery_failed", task_id)
+                message_id = identifier(data.get("openMessageId") or data.get("messageId"))
+                if message_id:
+                    return Receipt("sent", "dws_message_receipt", message_id)
+        return Receipt("unknown", "dws_task_without_message_receipt", task_id)

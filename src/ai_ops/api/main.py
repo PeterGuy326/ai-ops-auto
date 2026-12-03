@@ -228,11 +228,12 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
             request.scope["raw_path"] = request.scope["path"].encode("utf-8")
         # The deployed reference collector authenticates with X-API-Key.
         # Scoped assistant and mobile bearers use the personal inbox.
-        if request.scope["path"] == "/im/inbound" and (
-            request.headers.get("authorization") or not request.headers.get("x-api-key")
-        ):
-            request.scope["path"] = "/personal-im/inbound"
-            request.scope["raw_path"] = b"/personal-im/inbound"
+        if request.scope["path"] == "/im/inbound" and request.method == "POST":
+            if request.headers.get("authorization"):
+                request.scope["path"] = "/personal-im/inbound"
+                request.scope["raw_path"] = b"/personal-im/inbound"
+            elif not request.headers.get("x-api-key"):
+                return JSONResponse({"detail": "missing inbox credentials"}, status_code=401)
         return await call_next(request)
 
 

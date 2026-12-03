@@ -23,7 +23,7 @@ ai-ops im status
 ai-ops im send --channel feishu --to '隔离测试' --text '测试环境的消息'
 ```
 
-`POST /api/im/send` 的字段为 `channel`、`to`、`text`、可选的 `context_tag` 和 UUID `request_id`。客户端应保留 `request_id`，重新提交同样内容只返回原记录。工作台先显示确认，再点击发送。回执只认平台消息 ID。超时、未落回执、只有 DWS 任务号时，需人工核对平台。企微自建应用 API 面向企业成员，若要向微信外部联系人发消息需单独取得腾讯官方允许的具体接入能力和对应账号授权。
+`POST /api/im/send` 的字段为 `channel`、`to`、`text`、可选的 `context_tag` 和 UUID `request_id`。客户端应保留 `request_id`，重新提交同样内容只返回原记录。工作台先显示确认，再点击发送。回执只认平台消息 ID。钉钉返回任务号时只查询一次该任务的投递状态。仍无平台回执、超时或未完成落库时需人工核对平台。企微自建应用 API 面向企业成员，若要向微信外部联系人发消息需单独取得腾讯官方允许的具体接入能力和对应账号授权。
 
 ## 助手接收
 

@@ -33,6 +33,7 @@ def test_share_requires_a_mobile_scope_and_one_explicit_destination(monkeypatch,
                "source_app": "小红书", "reason": "结构示例", "cover_jpeg": preview}
     path = "/api/im/inbound"
     assert client.post(path, json=payload).status_code == 401
+    assert client.post(path, json={"channel": "legacy"}).status_code == 401
     assert client.post(path, headers={"Authorization": f"Bearer {admin_token}"}, json=payload).status_code == 403
     assert client.post(path, headers=headers, json={**payload, "authorized": False}).status_code == 422
     assert client.post(path, headers=headers, json={**payload, "authorized": 1}).status_code == 422
