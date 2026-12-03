@@ -15,6 +15,7 @@ const pages = {
   topics: lazy(() => import("@/pages/topics")),
   topicDetail: lazy(() => import("@/pages/topic-detail")),
   articles: lazy(() => import("@/pages/articles")),
+  references: lazy(() => import("@/pages/references")),
   articleDetail: lazy(() => import("@/pages/article-detail")),
   editorialLine: lazy(() => import("@/pages/editorial-line")),
   accounts: lazy(() => import("@/pages/accounts")),
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="articles/:id" element={<Lazy page={pages.articleDetail} />} />
         <Route path="line" element={<Lazy page={pages.editorialLine} />} />
         <Route path="articles" element={<Lazy page={pages.articles} />} />
+        <Route path="references" element={<Lazy page={pages.references} />} />
         <Route path="accounts" element={<Lazy page={pages.accounts} />} />
         <Route path="jobs" element={<Lazy page={pages.jobs} />} />
       </Route>

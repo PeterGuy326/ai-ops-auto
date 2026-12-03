@@ -35,6 +35,7 @@ data/cookies/
 data/clips/
 data/cli_profiles/
 data/secrets/
+data/im/
 # Browser profiles hold live platform login sessions (WeChat MP etc.) — never commit.
 data/browser_profiles/
 # Local lock files.

@@ -22,6 +22,7 @@ import { QueryError } from "@/components/query-error"
 import { PlatformWorkLinks } from "@/components/platform-work-links"
 import { StudioEditor } from "@/components/studio-editor"
 import { ManuscriptWorkbench } from "@/components/manuscript-workbench"
+import { ManuscriptReferencesPanel } from "@/components/manuscript-references"
 
 const isLocalDraft = (article: Article) => article.status === "draft" && !article.extra?.platform_archive
 // 封面和正文内嵌图不进素材区：封面在首屏，内嵌图在正文里，同一张图只出现一次。
@@ -228,6 +229,8 @@ function Detail({ article }: { article: Article }) {
     </div>
     <PlatformWorkLinks article={article} variant="actions"/>
     {!editing && <ManuscriptWorkbench article={article} showMediaDownload={false}/>}
+    {!editing && !archive && ["long_article", "image_text"].includes(article.content_type) &&
+      <ManuscriptReferencesPanel article={article} editable={localDraft}/>}
 
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
       {(editing || hasBody) && <Card>

@@ -11,6 +11,7 @@ from pydantic_settings import SettingsError
 import typer
 
 from .agent_contract.cli_commands import agent_app
+from .im.cli_commands import im_app, reference_app
 from .jobhunt.cli_commands import jobhunt_app
 from .materials.cli_commands import materials_app
 from .news.cli_commands import news_app
@@ -350,6 +351,8 @@ app.add_typer(agent_app, name="agent")
 app.add_typer(plugin_app, name="plugins")
 
 # 素材库：手机照片 / 视频 0 步入库（百度网盘相册同步）
+app.add_typer(im_app, name="im")
+app.add_typer(reference_app, name="reference")
 app.add_typer(materials_app, name="materials")
 
 

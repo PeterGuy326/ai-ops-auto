@@ -605,6 +605,10 @@ class Settings(BaseSettings):
 
     # ====== 通知模块（Task B）======
     # 飞书 custom robot webhook（钉钉/企微留 adapters.py 空壳，out of scope, follow-up）
+    im_snapshot_alidns_fallback: bool = False
+    feishu_app_id: str = ""
+    feishu_app_secret: SecretStr = SecretStr("")
+    feishu_allowed_open_ids: list[str] = Field(default_factory=list)
     feishu_webhook_url: str = ""
     # 同事件去重滑窗（秒）
     notify_dedup_window_seconds: int = 300
