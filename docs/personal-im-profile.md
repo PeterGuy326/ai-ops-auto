@@ -30,3 +30,20 @@ ai-ops im send --channel feishu --to '隔离测试' --text '测试环境的消�
 现有飞书「基建素材助手」及其他飞书角色的部署和鉴权保持原样。`POST /api/im/inbound` 对专用 Bearer 身份启用统一个人入口，沿用原来 X-API-Key 的部署走既有参考库入口。其他助手的受控桥接进程校验平台签名后，仅向统一入口提交作者主动发给该助手的事件。部署端按通道颁发单独的 `type=service` 身份和 `im:inbound:dingtalk`、`im:inbound:feishu` 或 `im:inbound:wecom` 权限，然后在 `IM_ASSISTANT_OWNERS` 设定各通道的作者稳定 ID。平台回调凭据只能保存在对应桥接进程。
 
 助手提交 `channel`、`sender`、`event_id`、`text`，可附带带时区的 ISO 8601 `occurred_at`。系统按通道、作者、事件号去重。链接自动归档为收藏，普通文本自动归为笔记。文稿、审核和发布仍由作者发起。
+
+## 三库与周蒸馏
+
+- 素材库复用 `ai-ops materials sync` 的已下载登记，显示拍摄时间及来源。网盘同步、相册目录授权、配额管理及剪辑见 [百度网盘素材同步 SOP](topics/百度网盘素材同步-SOP.md)。
+- 语料库采集作者主动发送的文本、给专用助手写的笔记及分享时明确声明本人创作的评论。失败的主动发送仍是作者文本。
+- 品味库采集作者主动分享或收藏的内容及动作。专用飞书库若只接收此作者，设置 `PROFILE_FEISHU_REFERENCE_OWNER` 为其 open_id，画像只读已有参考库中通过该私聊机器人收件的记录及已有快照。B 站、知乎和头条可导入所有者授权的数据，保持动作、原 ID、来源和时间。GitHub Star 可按账号读取公开记录。登录态下可见的私库不会归档。
+
+```sh
+ai-ops profile collect-github --owner author-login
+ai-ops profile import-taste actions.json --platform zhihu --owner author-id --authorized
+ai-ops profile distill --since 2026-11-23T00:00:00+08:00 --until 2026-11-30T00:00:00+08:00
+ai-ops profile status
+```
+
+导入文件为 JSON 列表。每项包含 `id`、`action`（`collect`、`like`、`repost`）、带时区的 `occurred_at`、`url`、`title`，可附带 `author` 和 `topics`。无网络的测试可使用同格式的授权替身。知乎、B 站和头条的实时拉取依赖各自审核与官方账号能力。
+
+默认蒸馏到当日 UTC 零点之前的七天，显式传入边界可按当地周历执行。生成的 `peter-voice.json`、按作者分组的 `taste-*.json` 和 `topic-priority.json` 保存在 `DATA_DIR/personal-profile/styles/<版本>/`。每次产物按内容版本保留。含 `modes` 的文件兼容 `ai-ops news ... --style` 读入。工作台显示相邻时间窗的条目增量。本地调度可按周调用上述命令，定时任务须在实际主机设置。

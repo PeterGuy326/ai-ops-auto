@@ -144,12 +144,14 @@ class AgentPrincipalConfig(BaseModel):
         return values
 
     @model_validator(mode="after")
-    def _restrict_approval_decision(self):
+    def _restrict_principal_scopes(self):
         if self.type != "human" and HUMAN_APPROVAL_SCOPES.intersection(self.scopes):
             raise ValueError("only human principals may receive approval read/decide scopes")
         if self.type != "human" and IM_HUMAN_SCOPES.intersection(self.scopes):
             raise ValueError("only human principals may receive personal IM send/read scopes")
-        if self.type != "service" and IM_ASSISTANT_SCOPES.intersection(self.scopes) - {"im:inbound:ios"}:
+        if self.type != "human" and "im:inbound:ios" in self.scopes:
+            raise ValueError("only human principals may receive the mobile share ingress scope")
+        if self.type != "service" and (IM_ASSISTANT_SCOPES - {"im:inbound:ios"}).intersection(self.scopes):
             raise ValueError("only service principals may receive assistant ingress scopes")
         return self
 
@@ -750,6 +752,7 @@ class Settings(BaseSettings):
     im_targets: list[IMTarget] = Field(default_factory=list)
     im_dingtalk_profile: str = ""
     im_feishu_profile: str = ""
+    profile_feishu_reference_owner: str = ""
     im_assistant_owners: dict[str, str] = Field(default_factory=dict)
     wecom_corp_id: str = ""
     wecom_secret: SecretStr = SecretStr("")

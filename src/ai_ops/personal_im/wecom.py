@@ -3,6 +3,7 @@
 import httpx
 
 from ..config import settings
+from ..observability.structured_logging import cap_httpx_logger
 from .base import Receipt, Target
 from .transport import identifier
 
@@ -16,6 +17,7 @@ class WeCom:
                     and settings.wecom_secret.get_secret_value())
 
     def send(self, target: Target, text: str, request_id: str) -> Receipt:
+        cap_httpx_logger()
         with httpx.Client(timeout=15, trust_env=False) as client:
             try:
                 token = client.get(f"{_BASE}/gettoken", params={

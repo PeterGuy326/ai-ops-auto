@@ -7,9 +7,7 @@ from uuid import UUID
 import typer
 from pydantic import ValidationError
 
-from ..config import settings
 from .base import SendRequest
-from .router import SendConflict, options, send
 from .store import Store
 
 im_app = typer.Typer(no_args_is_help=True)
@@ -24,6 +22,9 @@ def send_command(
     confirm: Annotated[bool, typer.Option(help="Confirm this channel, recipient and text.")] = False,
 ):
     """Archive and send one owner-approved text message."""
+    from ..config import settings
+    from .router import SendConflict, send
+
     try:
         request = SendRequest(channel=channel, to=to, text=text, request_id=request_id)
     except ValidationError:
@@ -42,4 +43,6 @@ def send_command(
 @im_app.command("status")
 def status_command():
     """List channel configuration and explicitly selected recipient aliases."""
+    from .router import options
+
     typer.echo(json.dumps(options(), ensure_ascii=False))

@@ -54,6 +54,7 @@ from ..core.schemas import (
 )
 from ..im.routes import router as reference_router
 from ..scheduler.worker import execute_job
+from .profile import router as profile_router
 from .personal_im import router as im_router
 from .agent_v1 import router as agent_v1_router
 from .creator_connections import router as creator_connections_router
@@ -167,6 +168,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ai-ops-auto", version="0.1.0", lifespan=lifespan)
 app.include_router(agent_v1_router)
 app.include_router(im_router)
+app.include_router(profile_router)
 app.include_router(creator_connections_router)
 app.include_router(remote_creator_router)
 app.include_router(media_packages_router)
@@ -212,7 +214,7 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
         path = request.scope.get("path", "")
         if path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
-            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references", "im"}:
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references", "im", "profile"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
             request.state.admin_browser = True
             request.scope["path"] = "/" + resource
