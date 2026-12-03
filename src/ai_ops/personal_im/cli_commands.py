@@ -10,10 +10,6 @@ from pydantic import ValidationError
 from .base import SendRequest
 from .store import Store
 
-im_app = typer.Typer(no_args_is_help=True)
-
-
-@im_app.command("send")
 def send_command(
     channel: Annotated[str, typer.Option()],
     to: Annotated[str, typer.Option()],
@@ -40,9 +36,18 @@ def send_command(
         raise typer.Exit(1)
 
 
-@im_app.command("status")
 def status_command():
     """List channel configuration and explicitly selected recipient aliases."""
     from .router import options
 
     typer.echo(json.dumps(options(), ensure_ascii=False))
+
+
+def register_im_commands(app: typer.Typer) -> None:
+    """Add owner commands to the IM group, including when the reference library provides it."""
+    group = next((entry.typer_instance for entry in app.registered_groups if entry.name == "im"), None)
+    if group is None:
+        group = typer.Typer(no_args_is_help=True)
+        app.add_typer(group, name="im")
+    group.command("send")(send_command)
+    group.command("status")(status_command)

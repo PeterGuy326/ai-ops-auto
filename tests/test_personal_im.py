@@ -4,6 +4,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
+import typer
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from typer.testing import CliRunner
@@ -13,7 +14,34 @@ from ai_ops.cli import app as cli
 from ai_ops.config import AgentPrincipalConfig, settings
 from ai_ops.personal_im import dingtalk, feishu, router, wecom
 from ai_ops.personal_im.base import Receipt, SendRequest, Target
+from ai_ops.personal_im.cli_commands import register_im_commands
 from ai_ops.personal_im.store import Store
+
+
+@pytest.mark.parametrize("with_reference", [False, True])
+def test_im_registration_extends_one_top_level_group(with_reference):
+    root = typer.Typer()
+    commands = ["send", "status"]
+    if with_reference:
+        existing = typer.Typer()
+        reference_commands = ["listen-feishu", "capture-pending", "import-text"]
+
+        def fixture_command():
+            typer.echo("fixture reference command")
+
+        for name in reference_commands:
+            existing.command(name)(fixture_command)
+        root.add_typer(existing, name="im")
+        commands.extend(reference_commands)
+    register_im_commands(root)
+
+    assert [group.name for group in root.registered_groups] == ["im"]
+    runner = CliRunner()
+    for name in commands:
+        result = runner.invoke(root, ["im", name, "--help"])
+        assert result.exit_code == 0, result.output
+    if with_reference:
+        assert runner.invoke(root, ["im", "listen-feishu"]).stdout.strip() == "fixture reference command"
 
 
 def principal(monkeypatch, *entries):
