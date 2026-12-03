@@ -29,7 +29,9 @@ from ..config import settings
 from ..core.enums import AccountHealth, AssetType, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.playwright_factory import get_async_playwright, get_launch_kwargs
-from .base import AgentContractAssetRule, AgentContractRendererDescriptor, PublisherBase
+from .base import (
+    AgentContractAssetRule, AgentContractRendererDescriptor, AgentContractRendererUnavailable, PublisherBase,
+)
 from .article_projection import article_projection
 
 
@@ -119,7 +121,17 @@ class WechatMpPublisher(PublisherBase):
             )
 
     def render_agent_contract_payload(self, content):
+        if self._has_inline_images(content.body):
+            raise AgentContractRendererUnavailable("带正文配图的公众号稿件需使用逐图上传的通道")
         return {**article_projection(content), "delivery": "draft_only"}
+
+    @staticmethod
+    def _has_inline_images(body):
+        from .wechat_evidence import BodyImages
+        from .wechat_mp_api import _render_body_html
+
+        parsed = BodyImages(_render_body_html(body or ""))
+        return bool(parsed.tags or parsed.wiki_image)
 
     async def login(self, account_id: int, credential: dict) -> bool:
         """打开 mp 后台扫码登录，浏览器状态整体持久化到 user-data-dir。
@@ -185,6 +197,9 @@ class WechatMpPublisher(PublisherBase):
                 error="公众号视频走视频号路径（Platform.WECHAT_VIDEO），本 publisher 仅做图文",
             )
 
+        if self._has_inline_images(content.body):
+            return PublishResult(success=False, retryable=False, error="带正文配图的公众号稿件需使用逐图上传的通道")
+
         profile_dir_str = credential.get("profile_dir")
         if not profile_dir_str or not Path(profile_dir_str).exists():
             return PublishResult(
@@ -219,7 +234,7 @@ class WechatMpPublisher(PublisherBase):
                 raw = dict(result.raw_response or {})
                 raw["teardown_error"] = type(e).__name__
                 return result.model_copy(update={"raw_response": raw})
-            return PublishResult(success=False, error=f"公众号草稿保存异常: {e}")
+            return PublishResult(success=False, error=f"公众号草稿保存异常: {type(e).__name__}")
 
     async def health_check(self, account_id: int, credential: dict) -> AccountHealth:
         profile_dir_str = credential.get("profile_dir")
@@ -282,7 +297,7 @@ class WechatMpPublisher(PublisherBase):
         try:
             await page.goto(APPMSG_NEW_URL, timeout=60000)
         except Exception as e:
-            return PublishResult(success=False, error=f"打开 mp 图文编辑器失败: {e}")
+            return PublishResult(success=False, error=f"打开 mp 图文编辑器失败: {type(e).__name__}")
         await _random_delay(3, 5)
 
         # ---- 解析编辑器根（优先 iframe，再 fallback 主 frame）----
@@ -294,11 +309,11 @@ class WechatMpPublisher(PublisherBase):
         try:
             await editor_root.wait_for_selector(TITLE_INPUT_SELECTOR, timeout=15000)
         except Exception as e:
-            return PublishResult(success=False, error=f"未找到 mp 标题输入框: {e}")
+            return PublishResult(success=False, error=f"未找到 mp 标题输入框: {type(e).__name__}")
         try:
             await editor_root.locator(TITLE_INPUT_SELECTOR).first.fill(content.title)
         except Exception as e:
-            return PublishResult(success=False, error=f"填写标题失败: {e}")
+            return PublishResult(success=False, error=f"填写标题失败: {type(e).__name__}")
         await _random_delay(2, 3)
 
         # ---- 正文：markdown → HTML → ClipboardEvent paste ----
@@ -321,7 +336,7 @@ class WechatMpPublisher(PublisherBase):
             else:
                 await self._paste_html_to_editor(page, editor_root, html)
         except Exception as e:
-            return PublishResult(success=False, error=f"正文粘贴失败: {e}")
+            return PublishResult(success=False, error=f"正文粘贴失败: {type(e).__name__}")
         await _random_delay(3, 5)
 
         # ---- 封面（mp 图文封面必填，但失败时也尝试保草稿——平台行为）----
@@ -335,7 +350,7 @@ class WechatMpPublisher(PublisherBase):
                 cover_uploaded = True
             except Exception as e:
                 # 封面失败 → 整体失败（mp 草稿对封面有强约束，无封面也存不出有效草稿）
-                return PublishResult(success=False, error=f"上传封面失败: {e}")
+                return PublishResult(success=False, error=f"上传封面失败: {type(e).__name__}")
 
         if content.exact_approval:
             projection = self.render_agent_contract_payload(content)
@@ -356,7 +371,7 @@ class WechatMpPublisher(PublisherBase):
         try:
             await editor_root.wait_for_selector(SAVE_DRAFT_BUTTON_SELECTOR, timeout=15000)
         except Exception as e:
-            return PublishResult(success=False, error=f"未找到「保存为草稿」按钮: {e}")
+            return PublishResult(success=False, error=f"未找到「保存为草稿」按钮: {type(e).__name__}")
 
         # 保存按钮调用是服务端草稿写边界。调用后的任何异常都只能判为
         # “可能已保存”，不能自动重试并制造重复草稿。

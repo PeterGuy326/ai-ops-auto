@@ -48,7 +48,9 @@ def _content(**overrides) -> PublishContent:
 
 def _jpg(tmp_path) -> str:
     cover = tmp_path / "cover.jpg"
-    cover.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+    from PIL import Image
+
+    Image.new("RGB", (8, 8)).save(cover)
     return str(cover)
 
 
@@ -94,13 +96,9 @@ def _status_ok(request: httpx.Request) -> httpx.Response:
     return httpx.Response(
         200,
         json={
-            "publish_status": [
-                {
-                    "article_id": "ARTICLE_ID_1",
-                    "article_url": "https://mp.weixin.qq.com/s/abc123",
-                    "article_detail": {},
-                }
-            ]
+            "publish_status": 0,
+            "article_id": "ARTICLE_ID_1",
+            "article_detail": {"item": [{"article_url": "https://mp.weixin.qq.com/s/abc123?token=private"}]},
         },
     )
 
@@ -140,8 +138,8 @@ def test_multiple_images_rejected():
     assert "仅支持封面图 1 张" in (result.error or "")
 
 
-@pytest.mark.parametrize("upload_ok", [True, False])
-def test_inline_upload_maps_approved_images_only_in_delivery_html(tmp_path, upload_ok):
+@pytest.mark.parametrize("scenario", ["verified", "upload_rejected", "missing_image", "unverified"])
+def test_inline_upload_maps_approved_images_only_in_delivery_html(tmp_path, scenario):
     from PIL import Image
 
     first, second = tmp_path / "cover.png", tmp_path / "chart.jpg"
@@ -155,27 +153,41 @@ def test_inline_upload_maps_approved_images_only_in_delivery_html(tmp_path, uplo
 
     def upload(request):
         uploaded.append(request.content)
-        if not upload_ok:
+        if scenario == "upload_rejected":
             return httpx.Response(200, json={"errcode": 40005})
-        return httpx.Response(200, json={"url": f"http://mmbiz.qpic.cn/{len(uploaded)}?a=1&b=2"})
+        return httpx.Response(200, json={"url": f"http://mmbiz.qpic.cn/{len(uploaded)}?wx_fmt=png&wxfrom=1"})
+
+    def read_draft(_request):
+        draft = next(json.loads(request.content)["articles"][0] for path, request in router.calls
+                     if path.endswith("/draft/add"))
+        if scenario == "unverified":
+            return httpx.Response(503)
+        if scenario == "missing_image":
+            draft["content"] = draft["content"].replace("<img ", "<span ", 1)
+        return httpx.Response(200, json={"news_item": [draft]})
 
     router = (_Router().on("/cgi-bin/stable_token", _token_ok).on("/cgi-bin/material/add_material", _material_ok)
               .on("/cgi-bin/media/uploadimg", upload).on("/cgi-bin/draft/add", _draft_ok)
-              .on("/cgi-bin/freepublish/submit", _submit_ok).on("/cgi-bin/freepublish/get", _status_ok))
+              .on("/cgi-bin/draft/get", read_draft).on("/cgi-bin/freepublish/submit", _submit_ok).on("/cgi-bin/freepublish/get", _status_ok))
     pub = _make_publisher(router)
     content.approved_renderer_payload_digest = canonical_sha256(pub.agent_contract_digest_material(content))
     result = asyncio.run(pub.publish(1, CREDENTIAL, content))
     assert content.body == body
     drafts = [json.loads(r.content)["articles"][0] for path, r in router.calls if path.endswith("/draft/add")]
-    assert result.success == upload_ok
-    if not upload_ok:
+    assert result.success == (scenario == "verified")
+    if scenario == "upload_rejected":
         assert result.raw_response["stage"] == "inline_upload" and not drafts
         return
+    if scenario != "verified":
+        assert result.raw_response["stage"] == "draft_readback_failed"
+        assert result.platform_post_id == "DRAFT_MEDIA_ID"
+        assert result.effect_applied and not result.retryable
+        assert not any(path.endswith("/submit") for path, _ in router.calls)
     assert first.read_bytes() in uploaded[0] and second.read_bytes() in uploaded[1]
     assert len(uploaded) == 2 and len(drafts) == 1
     assert drafts[0]["thumb_media_id"] == "COVER_MEDIA_ID"
-    assert drafts[0]["content"].count('src="http://mmbiz.qpic.cn/1?a=1&amp;b=2"') == 2
-    assert 'src="http://mmbiz.qpic.cn/2?a=1&amp;b=2"' in drafts[0]["content"]
+    assert drafts[0]["content"].count('src="https://mmbiz.qpic.cn/1?wx_fmt=png&amp;wxfrom=1"') == 2
+    assert 'src="https://mmbiz.qpic.cn/2?wx_fmt=png&amp;wxfrom=1"' in drafts[0]["content"]
     assert f"<code>{refs[1]}</code>" in drafts[0]["content"]
 
 
@@ -501,3 +513,36 @@ def test_adapter_caps_httpx_without_any_logging_setup(
     assert "HTTP Request" not in text
     for secret in (*CREDENTIAL.values(), TOKEN):
         assert secret not in text
+
+
+def test_status_returns_only_sanitized_public_receipt():
+    def checked(request):
+        assert json.loads(request.content) == {"publish_id": "publish"}
+        return httpx.Response(200, json={
+            "publish_status": 0,
+            "article_id": "article",
+            "access_token": "echoed-access-token",
+            "article_detail": {"item": [{
+                "article_url": "https://mp.weixin.qq.com/s/abc?ticket=access-token",
+                "cookie": "unexpected-cookie",
+            }]},
+        })
+
+    publisher = _make_publisher(_Router().on("/cgi-bin/stable_token", _token_ok)
+                                .on("/cgi-bin/freepublish/get", checked))
+    result = asyncio.run(publisher.get_publish_status(CREDENTIAL, "publish"))
+    assert result == {"publish_status": 0, "article_id": "article",
+                      "article_detail": {"item": [{"article_url": "https://mp.weixin.qq.com/s/abc"}]}}
+
+
+def test_success_without_publish_id_is_uncertain(tmp_path):
+    cover = tmp_path / "cover.jpg"
+    from PIL import Image
+
+    Image.new("RGB", (8, 8)).save(cover)
+    router = (_Router().on("/cgi-bin/stable_token", _token_ok)
+              .on("/cgi-bin/material/add_material", _material_ok).on("/cgi-bin/draft/add", _draft_ok)
+              .on("/cgi-bin/freepublish/submit", lambda _: httpx.Response(200, json={"errcode": 0})))
+    result = asyncio.run(_make_publisher(router).publish(1, CREDENTIAL, _content(images=[str(cover)])))
+    assert not result.success and result.effect_applied and result.outcome_uncertain and not result.retryable
+    assert result.raw_response["draft_media_id"] == "DRAFT_MEDIA_ID"

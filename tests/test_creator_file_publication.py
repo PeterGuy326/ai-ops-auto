@@ -49,6 +49,9 @@ def workspace(ui_app, tmp_path, monkeypatch):
 
     def wechat(request):
         calls.append((request.url.path, request.content))
+        if request.url.path == "/cgi-bin/draft/get":
+            payload = next(json.loads(body) for path, body in calls if path.endswith("/draft/add"))
+            return httpx.Response(200, json={"news_item": payload["articles"]})
         return httpx.Response(200, json=responses[request.url.path.rsplit("/", 1)[1]])
 
     transport = httpx.MockTransport(wechat)
