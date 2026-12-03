@@ -75,6 +75,39 @@ def _post_login(client: TestClient, account_id: int):
     )
 
 
+@pytest.mark.parametrize(("credential", "expected"), [
+    ({"profile": "acc_1"}, "browser"),
+    ({"client_key": "app", "refresh_token": "test"}, "api"),
+])
+def test_douyin_login_selects_adapter_for_the_saved_credential(
+    authenticated_login_api, monkeypatch, credential, expected,
+):
+    from ai_ops.publishers.browser_video import BrowserVideoPublisher
+    from ai_ops.publishers.douyin_open_api import DouyinOpenApiPublisher
+
+    client, factory, account_id = authenticated_login_api
+    with factory.begin() as session:
+        session.get(Account, account_id).platform = Platform.DOUYIN
+    calls = []
+
+    async def browser_login(self, account, saved):
+        calls.append(("browser", account, saved))
+        return False
+
+    async def api_login(self, account, saved):
+        calls.append(("api", account, saved))
+        return False
+
+    monkeypatch.setattr(BrowserVideoPublisher, "login", browser_login)
+    monkeypatch.setattr(DouyinOpenApiPublisher, "login", api_login)
+    monkeypatch.setattr("ai_ops.accounts.manager.get_credential", lambda *_: credential)
+    monkeypatch.setattr(default_registry, "resolve", lambda _: [
+        DouyinOpenApiPublisher(), BrowserVideoPublisher(Platform.DOUYIN),
+    ])
+    assert _post_login(client, account_id).json()["ok"] is False
+    assert calls == [(expected, account_id, credential)]
+
+
 def test_login_holds_account_lease_through_credential_commit(
     authenticated_login_api,
     monkeypatch,

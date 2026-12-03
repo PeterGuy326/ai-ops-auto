@@ -225,6 +225,10 @@ def import_published_post(
 
     if topic_id is not None and acc.topic_id is not None and topic_id != acc.topic_id:
         raise ValueError("回填项目与账号归属不同")
+    if acc.platform == Platform.DOUYIN and not (
+        (platform_post_id or "").strip() or (platform_url or "").strip()
+    ):
+        raise ValueError("请先在抖音创作者中心确认作品已公开，再填写作品 ID 或公开链接")
 
     # 幂等去重：按 (account_id, platform_post_id|platform_url)
     if platform_post_id or platform_url:

@@ -25,7 +25,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from ai_ops.core.enums import ContentType  # noqa: E402
+from ai_ops.core.enums import ContentType, Platform  # noqa: E402
 from ai_ops.core.schemas import PublishContent  # noqa: E402
 from ai_ops.publishers.browser_video import SITES, BrowserVideoPublisher  # noqa: E402
 
@@ -34,8 +34,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="browser_canary.py", description="用真实账号跑一次视频投稿")
     parser.add_argument("platform", help="已实现的平台，如 bilibili")
     parser.add_argument("--pack", required=True, help="素材目录（content.json + 视频）")
-    parser.add_argument("--profile", default="main", help="browser_login.py 用的会话名")
-    parser.add_argument("--account-id", type=int, default=0, help="账号 id（只影响日志）")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--profile", help="browser_login.py 用的会话名（默认 main）")
+    profile.add_argument("--account-id", type=int, help="使用 browser_login.py --account-id 的会话")
     parser.add_argument("--submit", action="store_true", help="真的点投稿（默认只填表）")
     parser.add_argument("--evidence", help="截图/报告目录，默认 <pack>/_canary")
     parser.add_argument(
@@ -100,16 +101,17 @@ async def run(args: argparse.Namespace) -> int:
         content.extra["category_parent"] = args.category_parent
     evidence = Path(args.evidence) if args.evidence else pack / "_canary"
     publisher = BrowserVideoPublisher(platform)
-    credential = {"profile": args.profile}
+    account_id = args.account_id if args.account_id is not None else 0
+    credential = {"profile": args.profile or "main"} if args.account_id is None else {}
 
     print(f"  平台  {site.label}（{platform.value}）")
     print(f"  标题  {content.title}")
     print(f"  视频  {content.videos[0]}")
     print(f"  模式  {'真实投稿' if args.submit else '只填表，不提交'}")
     if args.submit:
-        result = await publisher.publish(args.account_id, credential, content)
+        result = await publisher.publish(account_id, credential, content)
     else:
-        result = await publisher.prepare(args.account_id, credential, content, evidence)
+        result = await publisher.prepare(account_id, credential, content, evidence)
 
     evidence.mkdir(parents=True, exist_ok=True)
     report = {
@@ -129,7 +131,8 @@ async def run(args: argparse.Namespace) -> int:
     print(f"  → {report_path}")
 
     if result.success:
-        print(f"  ✓ 已发布  {result.platform_post_id}  {result.platform_url}")
+        label = "投稿已受理，请在创作者中心核对审核及可见性" if platform == Platform.DOUYIN else "已发布"
+        print(f"  ✓ {label}  {result.platform_post_id}  {result.platform_url}")
         return 0
     if not args.submit:
         steps = (result.raw_response or {}).get("steps") or {}

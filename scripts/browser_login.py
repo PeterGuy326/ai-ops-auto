@@ -29,6 +29,8 @@ from playwright.async_api import BrowserContext, Page, TimeoutError as Playwrigh
 from playwright.async_api import async_playwright  # noqa: E402
 
 from ai_ops.config import settings  # noqa: E402
+from ai_ops.core.enums import AccountHealth, Platform  # noqa: E402
+from ai_ops.publishers.browser_video import SITES, creator_home_health  # noqa: E402
 from ai_ops.runtime.playwright_factory import get_launch_kwargs  # noqa: E402
 
 PROFILE_ROOT = Path(settings.data_dir) / "browser_profiles"
@@ -129,6 +131,12 @@ async def is_logged_out(page: Page, spec: LoginSpec) -> bool:
     return False
 
 
+async def is_logged_in(page: Page, platform: str, spec: LoginSpec) -> bool:
+    if platform == "douyin":
+        return await creator_home_health(page, SITES[Platform.DOUYIN]) == AccountHealth.HEALTHY
+    return not await is_logged_out(page, spec)
+
+
 def qr_locator(page: Page, spec: LoginSpec):
     root = page.frame_locator(spec.qr_frame) if spec.qr_frame else page
     return root.locator(spec.qr_selector).first
@@ -163,7 +171,7 @@ async def refresh_if_expired(page: Page, spec: LoginSpec) -> bool:
 
 
 async def wait_for_scan(page: Page, platform: str, spec: LoginSpec, timeout: float) -> bool:
-    """Poll until the logged-out markers are gone, refreshing the QR as it ages.
+    """Poll until login is confirmed, refreshing the QR as it ages.
 
     ``timeout <= 0`` waits until someone scans; the QR keeps refreshing.
     """
@@ -171,7 +179,7 @@ async def wait_for_scan(page: Page, platform: str, spec: LoginSpec, timeout: flo
     shot_at = time.monotonic()
     while deadline is None or time.monotonic() < deadline:
         await asyncio.sleep(2)
-        if not await is_logged_out(page, spec):
+        if await is_logged_in(page, platform, spec):
             return True
         if time.monotonic() - shot_at >= QR_REFRESH_SECONDS:
             await refresh_if_expired(page, spec)
@@ -204,7 +212,7 @@ async def run(
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(spec.login_url, wait_until="domcontentloaded", timeout=45_000)
             await page.wait_for_timeout(2_000)
-            if not await is_logged_out(page, spec):
+            if await is_logged_in(page, platform, spec):
                 print(f"  ✓ 这个 profile 已经登录过{spec.label}：{directory}")
                 return 0
             image = await take_qr(page, platform, spec)
@@ -218,8 +226,8 @@ async def run(
                 return 1
             await page.goto(spec.home_url, wait_until="domcontentloaded", timeout=45_000)
             await page.wait_for_timeout(4_000)
-            if await is_logged_out(page, spec):
-                print(f"  ✗ 扫码后仍被带回登录页：{page.url}", file=sys.stderr)
+            if not await is_logged_in(page, platform, spec):
+                print(f"  ✗ 扫码后无法确认{spec.label}创作者中心登录状态", file=sys.stderr)
                 return 1
             print(f"  ✓ {spec.label}已登录，会话保存在 {directory}")
             return 0

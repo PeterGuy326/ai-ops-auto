@@ -125,12 +125,12 @@ uv tool install 'pyzhihu-cli==0.2.4'
 | Platform | 主力 Publisher（priority） | 加固 / fallback Publisher | 备注 |
 |---|---|---|---|
 | `XIAOHONGSHU` | `SocialAutoUploadPublisher`（10） | `XhsSkillsPublisher`（20） | 均无 post ID；只有前者未启动时才可 fallback，启动后需人工对账 |
-| `DOUYIN` | `DouyinOpenApiPublisher`（5，flag 默认关闭） | `SocialAutoUploadPublisher`（10） | 官方 API canary，见 §三-E；关闭 flag 时只有 SAU，无 post ID 不落 SUCCESS |
+| `DOUYIN` | `DouyinOpenApiPublisher`（4，默认关闭） | `BrowserVideoPublisher`（5，默认关闭）→ `SocialAutoUploadPublisher`（10） | [抖音操作流程](#抖音投稿与归档) |
 | `BILIBILI` | `BilibiliToolPublisher`（5，flag 默认关闭） | `SocialAutoUploadPublisher`（10） | bilitool 0.1.3 CLI canary，见 §三-E；关闭 flag 时只有 SAU |
 | `KUAISHOU` | `KuaishouOpenApiPublisher`（5，flag 默认关闭） | `SocialAutoUploadPublisher`（10） | 官方 API canary，见 §三-E；关闭 flag 时只有 SAU |
 | `WECHAT_VIDEO` | `SocialAutoUploadPublisher`（10） | — | 仅 SAU HTTP `/postVideo`；当前集成无认证、无 post ID |
 | `YOUTUBE` | `YoutubeUploaderPublisher`（5，flag 默认关闭） | — | v1.25.5 receipt canary；当前没有 SAU fallback |
-| `TIKTOK` | — | — | 当前没有注册 Publisher；优先规划官方 Content Posting API |
+| `TIKTOK` | — | — | TikTok 国际版使用视频成品页的 [官方收件箱草稿交付](platform-capabilities.md)，创作者在 App 确认投稿 |
 | `ZHIHU` | `ZhihuCliPublisher`（5，flag 默认关闭） | `ZhihuPublisher`（10） | CLI 0.2.4 canary；只有 preflight 安全失败才回退浏览器 |
 | `TOUTIAO` | `ToutiaoPublisher`（10） | — | 开源缺口，自建 |
 | `WECHAT_MP` | flag 全关：`WechatMpPublisher`（10）。`EASEL_WECHAT_PUBLISHER_ENABLED`：`EaselWechatPublisher`（5，只建草稿）。`WECHAT_MP_API_PUBLISHER_ENABLED`：`WechatMpApiPublisher`（5，官方 API 真发布） | 下一优先级适配器 | 两个 flag 都开时 Easel 在前（同为 5，按注册 id 排序），官方 API 路径不会被走到；浏览器路径只保存草稿 |
@@ -326,7 +326,7 @@ src/ai_ops/
 
 | 平台 | 主力 Publisher（flag 开启时） | 实现 | 登录方式 |
 |---|---|---|---|
-| `DOUYIN` | `DouyinOpenApiPublisher`（5，`DOUYIN_OPEN_API_ENABLED`） | 官方开放平台视频发布 API | `POST /accounts/{id}/login` = 用 `refresh_token` 换新 `access_token` |
+| `DOUYIN` | `DouyinOpenApiPublisher`（4，`DOUYIN_OPEN_API_ENABLED`） | 官方开放平台视频发布 API | `POST /accounts/{id}/login` = 用 `refresh_token` 换新 `access_token` |
 | `KUAISHOU` | `KuaishouOpenApiPublisher`（5，`KUAISHOU_OPEN_API_ENABLED`） | 官方开放平台视频发布 API | `POST /accounts/{id}/login` = 刷新并轮换令牌 |
 | `BILIBILI` | `BilibiliToolPublisher`（5，`BILITOOL_ENABLED`） | 第三方 `bilitool==0.1.3` CLI | 可信终端 `bilitool login --export`，再 `POST /accounts/{id}/login` 导入 |
 
@@ -351,17 +351,19 @@ src/ai_ops/
 
 ### 抖音官方 API（`douyin_open_api`）
 
-- **准入**：官方文档写明「代替用户发布内容到抖音」能力要求开发者主体为党政机关或
-  事业单位，个人与普通企业无法申请。申请下来之前这条路径不可用，这是平台限制而非实现缺口。
+- **准入**：正式网站应用须在能力实验室获批「代替用户发布内容到抖音」，目标作者另行授权
+  `video.create.bind`。该能力详情页列出党政机关或事业单位主体、政务或媒体内部使用场景，并标明该能力不支持沙盒。
+  个人账号可走创作者中心。[官方能力详情](https://developer.open-douyin.com/capacity-center-page/capacity-detail/7224121299067469881) [#8 的结项记录](https://github.com/PeterGuy326/ai-ops-auto/issues/8#issuecomment-7232567353)
 - **另一条官方路径同样不对个人开放（2026-11-29 读[发布能力使用规范](https://developer.open-douyin.com/docs/resource/zh-CN/dop/operation-standard/platform-capabilities/useclue)）**：
   面向「用户自己创作后发布」的 SDK / H5 投稿能力，准入为主体为注册满 1 年且注册资本 ≥ 50 万的
   企业（个体工商户不开放）、正式应用、应用类型仅创作工具 / 社区 / 硬件配套 / 游戏，并且内容只传到
   抖音的编辑页，**由用户在抖音里手动点发布**；应用上线转正还要求官网完成 ICP 备案且备案主体与
-  开发者主体一致。所以即使有企业主体也做不了无人值守发布。入驻页是否提供「个人」主体选项未在
-  公开文档找到（需登录控制台才能看到）；`create_video` 接口页正文为脚本动态加载，本次未能抓取复核。
+  开发者主体一致。个人主体选项需在控制台核验。SDK / H5 能力属于另一条需审批的产品路线。
 - 凭证：`{"client_key", "client_secret", "refresh_token"}`；`open_id` 由刷新接口返回。
 - 令牌：`access_token` 15 天，`refresh_token` 30 天且**不轮换**。需每 15 天内执行一次
-  `POST /accounts/{id}/login`；worker 与健康探测不刷新令牌。
+  `POST /accounts/{id}/login`。账号健康检查用现存令牌调用 `userinfo`，仅在回执中的 `open_id`
+  匹配时确认账号已授权。少了 `user_info` 权限或回执无法核对时，检查结果为未知。
+  [官方用户信息接口](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/account-permission/get-account-open-info)
 - 输入：单个本地视频（mp4/webm/mov/avi）。可选 `content.extra`：`douyin_cover_tsp`、
   `douyin_private_status`（0 公开 / 1 自见 / 2 好友可见）、`douyin_download_type`。
 - 回执：官方返回的 `item_id` 作为 post ID。**不写 `platform_url`**：官方文档没有给出
@@ -545,8 +547,8 @@ python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
 | 小红书 | 创作平台登录页**只有短信登录**；`www.xiaohongshu.com` 在当前离线环境直接返回 `300012 当前网络存在风险` | `text=短信登录` | **此网络不可用**：不绕过风控，需换被平台接受的网络/账号；短信登录需要人工收码，脚本不支持 |
 | 快手 | 未定位（`cp.kuaishou.com/profile` 当前是营销页） | — | 未验证；不在视频 publisher 的 SITES 里 |
 
-登录完成判据用「未登录标记消失」而不是 URL 子串：抖音登录页就在站点根路径，URL 里没有
-`login`，用 URL 判断会误报「已登录」。
+抖音创作者中心可能在原 URL 显示登录墙。只有页面出现创作者中心已登录控件且登录墙已消失，工作台才确认该会话。
+空白页和页面异常返回待验证。用本人会话登录后核对页面上的抖音号与项目目标账号。
 
 ### 2. 发布流程（所有平台共用）
 
@@ -573,11 +575,12 @@ python scripts/browser_login.py bilibili --account-id 12 --timeout 1800
 - 真发结果：同一条 canary 于 2026-11-30 提交成功，稿件 `BV18f12zEE2Q`（审核中），
   创作中心「全部稿件 14 / 进行中 1」。
 
-- **成功只认平台自己的提交响应**：B 站 `data.bvid`、抖音 `aweme_id`、小红书 `data.note_id`
+- **成功只认平台自己的提交响应**：B 站 `data.bvid`、抖音创作者中心投稿 `POST` 的成功状态和数字作品 ID、小红书 `data.note_id`
   或 `data.id`、视频号 `data.objectId`。toast、跳转、「没报错」都不算。
 - **点了提交但没拿到回执** → `outcome_uncertain=True, retryable=False`，worker 不 fallback、
   不自动重试，先到平台后台核对。**提交按钮一直不可点**（例如分区没选、视频还在读）→
-  请求从未发出，按确定失败、可重试返回，`steps` 里记录卡在哪一步。
+  请求从未发出，按确定失败、可重试返回，`steps` 里记录卡在哪一步。抖音实际点击前先做可点击性检查，
+  实际点击开始后的异常统一作为未知回执处理。
 - 一次只发一个本地视频（`content.videos` 长度必须为 1，≤8 GiB）；多视频/图文会被拒绝，
   不会打开浏览器。
 - 两个平台差异：抖音上传后自动跳到发布页（标题框出现即视为表单就绪）；小红书需要先在
@@ -619,9 +622,41 @@ python scripts/browser_canary.py bilibili --pack "..." \
   确认成功后再接第二条。
 - profile 目录是账号资产：丢失只需重新扫码；泄露等于账号会话泄露，按敏感文件处理。
 
+### 抖音投稿与归档
+
+1. 选发布路线时依次查官方 CLI、官方 MCP、开放 API 和受控创作者后台。公开的抖音 AI CLI 文档列出
+   管理智能体和 MCP 服务的命令，官方 MCP 服务广场列出搜索、跳转链接和经营任务等能力。这两个入口均未查到
+   抖音作品投稿契约。项目 `ai-ops agent` 和 operations MCP 提供审批编排，抖音目前无精确审批的渲染适配器。
+   [抖音 AI CLI](https://developer.open-douyin.com/docs/resource/zh-CN/ai-platform/advanced-usage/douyin-ai-cli-doc) [官方 MCP 服务广场](https://developer.open-douyin.com/docs/resource/zh-CN/dop/ability/mcp-service/mcp-service-desc) [项目 MCP](mcp.md)
+2. 在「账号管理」登记本项目要投稿的抖音号。手动路径直接打开抖音创作者中心并核对当前抖音号。
+   若使用已授权的浏览器 canary，在可信终端运行 `python scripts/browser_login.py douyin --account-id <id> --headed`，
+   与执行端共用 `DATA_DIR`。浏览器适配器开启时，工作台「验证凭证」会核对浏览器账号已保存的会话。官方 API 路径先核验已获批的
+   `video.create.bind` 授权，账号登录接口刷新并保存令牌，状态检查走现存令牌。登记、浏览器会话确认和 API 权限是三类证据。
+3. 由人复核目标账号、最终视频、标题、简介和可见范围。手动路径从工作台导出或下载审核后的素材包，
+   在创作者中心上传、预览并由有权限的人提交。项目普通视频稿的任务路径使用 `POST /articles/{id}/approve`
+   和 `POST /articles/{id}/distribute`，指定同项目账号。发布开关、配额和账号健康检查仍生效。
+   要校准浏览器选择器，使用 `python scripts/browser_canary.py douyin --account-id <id> --pack <目录>`；
+   这会把素材上传到站点，只适用于获准上传的专用测试素材。仅查授权状态时访问创作者主页，保持素材本地。
+4. 区分受理、失败和未知。官方 API 的上传响应只产生 `video_id`，创建作品后 `item_id` 才证明投稿受理。
+   浏览器以创作者中心投稿响应确认受理。明确的创建拒绝保留平台错误码，同稿不改走浏览器或 SAU；平台明确限流时可在
+   原路线按退避重试。点击后丢回执、响应无法验证或缺作品 ID 时暂停自动重试与适配器回退，先核对创作者中心的作品管理。
+5. 在「发布计划」打开原任务证据，保留目标账号、回执阶段和作品 ID；用同一任务的人工核验记录补入审核中、已公开、
+   已拒绝或仍未知与依据。公开状态由创作者中心核验。纯手动投稿没有任务时，确认公开后用
+   `POST /accounts/{id}/import-published` 按原账号回填作品 ID 或公开链接。账号、站点和作品仍未核实时保留待核对状态。
+
+仓库里的 TikTok 国际版使用 `video.upload` 向收件箱交付草稿，`publish_id` 用于查询传输进度，由创作者在 TikTok 完成投稿。
+[TikTok 上传说明](https://developers.tiktok.com/docs/en/content-posting-api-reference-upload-video) [TikTok 传输状态](https://developers.tiktok.com/docs/en/content-posting-api-reference-get-video-status)
+
+2026-12-04 证据：全新 Chrome 会话访问抖音创作者中心主页和上传页均返回 HTTP 200，原路由上的扫码登录标题可见，
+登录后的发布控件与视频输入控件均未出现。测试环境的 `MockTransport` 经本地人工审批及任务执行覆盖受理、明确拒绝、回执丢失和归档。
+实号授权、实际上传、投稿、公开状态仍待验。开发环境只读盘点未找到绑定的抖音账号、浏览器 profile 或获批 API 测试配置。
+`video.create.bind` 能力详情明确标注不支持沙盒。视频上传和创建文档均给出正式地址。
+[官方能力详情](https://developer.open-douyin.com/capacity-center-page/capacity-detail/7224121299067469881) [上传视频](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/upload-video) [创建视频](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-create)
+
 ## 四、二维码递交（首次登录 / cookie 失效）
 
-`POST /accounts/{id}/login` 只调用当前优先级最高的 `publisher.login()`；具体行为由该 Adapter 决定。
+`POST /accounts/{id}/login` 默认调用当前优先级最高的 `publisher.login()`，具体行为由该 Adapter 决定。
+同时开启抖音开放 API 与浏览器适配器时，未配置抖音开放平台凭证的账号验证已保存的浏览器会话。
 支持 headed 浏览器扫码的 Adapter 可能开窗，但不能把它概括成所有平台的统一行为。尤其是启用
 知乎 CLI canary 时，该 API 只验证独立 HOME 中的现有登录态；二维码必须在可信终端显式运行
 `ai-ops zhihu-login <account_id>`。YouTube 路径也只验证预置 OAuth 文件，不会在 API/worker 中授权。

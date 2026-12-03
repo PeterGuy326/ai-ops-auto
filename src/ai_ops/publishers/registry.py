@@ -207,8 +207,8 @@ def build_default_registry(
             )
 
     # 抖音开放平台官方视频发布 API canary：文档化接口、无浏览器依赖。官方能力
-    # 「代替用户发布内容到抖音」的准入条件是开发者主体为党政机关或事业单位，
-    # 且未经真实账号 canary；只有显式开启才装配，并优先于 SAU 浏览器路径。
+    # 「代替用户发布内容到抖音」须获批应用能力及用户授权，且未经真实账号 canary。
+    # 显式开启才装配，优先于受控浏览器和 SAU。
     # 账号若存的不是开放平台凭证，适配器会返回可 fallback 的失败，不误伤 SAU 账号。
     if getattr(active_config, "douyin_open_api_enabled", False):
         from .douyin_open_api import DouyinOpenApiPublisher
@@ -216,7 +216,7 @@ def build_default_registry(
         reg.register(
             Platform.DOUYIN,
             DouyinOpenApiPublisher,
-            priority=5,
+            priority=4,
             registration_id="builtin:douyin_open_api",
         )
 
