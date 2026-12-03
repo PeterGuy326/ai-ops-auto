@@ -389,7 +389,7 @@ export const api = {
     if (!result.ok) throw new Error(result.error ?? "登录未成功")
     return id
   },
-  checkAccounts: (topic?: number | null) => request<{count: number}>("/accounts/health-check" + (topic ? "?topic_id=" + topic : ""), {method: "POST"}),
+  checkAccounts: (topic?: number | null) => request<{count: number; total?: number; results: Record<string, Account["health"]>}>("/accounts/health-check" + (topic ? "?topic_id=" + topic : ""), {method: "POST"}),
   articles: (topicId?: number | null) => listArticles(topicId),
   openPlatformDraft: (id: number) => request<{ opened: boolean }>(`/articles/${id}/platform-draft`, { method: "POST" }),
   article: (id: number) => request<ArticleDetail>(`/articles/${id}`),

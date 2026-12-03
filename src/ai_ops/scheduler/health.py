@@ -320,6 +320,7 @@ async def check_all_accounts(topic_id: int | None = None) -> dict:
 
     return {
         "checked_at": datetime.utcnow().isoformat(),
+        "total": len(account_ids),
         "count": len(results),
         "results": results,
     }

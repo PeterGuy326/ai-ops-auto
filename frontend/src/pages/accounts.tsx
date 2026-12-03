@@ -42,7 +42,16 @@ export default function Accounts(){
   const probe = useMutation({
     mutationFn: () => api.checkAccounts(topicId),
     onSuccess: result => {
-      setFeedback(`已取得 ${result.count} 个账号的检查结果`)
+      const states = Object.values(result.results)
+      const verified = states.filter(state => state === "healthy").length
+      const unknown = states.filter(state => state === "unknown").length
+      const attention = states.length - verified - unknown
+      const skipped = (result.total ?? result.count) - result.count
+      const summary = [`已验证 ${verified} 个`]
+      if (attention) summary.push(`状态异常 ${attention} 个`)
+      if (unknown) summary.push(`无法确认 ${unknown} 个`)
+      if (skipped > 0) summary.push(`未检查 ${skipped} 个`)
+      setFeedback(summary.join(" · "))
       return refresh()
     },
   })
@@ -133,7 +142,7 @@ export default function Accounts(){
             <span className={"auth-state " + (registered ? "" : a.health === "healthy" ? "connected" : "pending")}>
               {registered ? "已登记" : labels[a.health] ?? a.health}
             </span>
-            <small>{registered ? `在${platformLabel}查看登录状态` : a.last_health_check_at ? "上次检查 " + localTime(a.last_health_check_at).toLocaleDateString("zh-CN") : "尚无检查记录"}</small>
+            <small>{registered ? `${platformLabel}官网登录状态不会同步到工作台` : a.last_health_check_at ? "上次检查 " + localTime(a.last_health_check_at).toLocaleDateString("zh-CN") : "尚无检查记录"}</small>
           </div>
           <div className="account-capability"><span>{capability(a.platform)}</span><small>日配额 {a.daily_quota}{a.last_publish_at && " · 上次发布 "+localTime(a.last_publish_at).toLocaleDateString("zh-CN")}</small></div>
           <div className="account-actions">
