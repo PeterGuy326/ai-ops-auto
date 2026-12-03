@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image
 import pytest
@@ -47,9 +48,18 @@ class PlatformDouble:
             reply = {"ret": 0, "appMsgId": "1234"}
         return SimpleNamespace(ok=True, json=lambda: reply)
 
-    def read(self, page, token, draft_id):
-        assert page is self
+    def goto(self, url, **_):
+        self.url = url
         self.requests.append("read")
+
+    def wait_for_function(self, _script, *, arg, timeout):
+        draft_id = parse_qs(urlsplit(self.url).query)["appmsgid"][0]
+        assert arg == draft_id and timeout > 0
+        if draft_id not in self.saved or self.scenario == "wrong_draft":
+            raise TimeoutError("editor identity not confirmed")
+
+    def evaluate(self, _script):
+        draft_id = parse_qs(urlsplit(self.url).query)["appmsgid"][0]
         saved = self.saved[draft_id].copy()
         if self.scenario == "missing":
             saved["html"] = saved["html"].replace("<img ", "<span ", 1)
@@ -89,7 +99,7 @@ def proof(tmp_path):
     ("unknown", "draft_save_unknown"), ("missing_id", "draft_save_unknown"),
     ("missing", "draft_readback_failed"), ("wrong_order", "draft_readback_failed"),
     ("wrong_body", "draft_readback_failed"), ("wrong_cover", "draft_readback_failed"),
-    ("unreadable", "draft_readback_failed"),
+    ("unreadable", "draft_readback_failed"), ("wrong_draft", "draft_readback_failed"),
 ])
 def test_nine_image_package_and_draft_receipt(tmp_path, monkeypatch, scenario, stage):
     article, cover, originals = proof(tmp_path)
@@ -105,7 +115,7 @@ def test_nine_image_package_and_draft_receipt(tmp_path, monkeypatch, scenario, s
 
     def run(args):
         draft = easel_draft.prepare(args.title, args.digest, args.html, args.cover, args.expected_images)
-        return easel_draft.create_verified(platform, "fixture", {"user_name": "fixture", "ticket": "fixture"}, draft, readback=platform.read)
+        return easel_draft.create_verified(platform, "fixture", {"user_name": "fixture", "ticket": "fixture"}, draft)
 
     monkeypatch.setattr(push_wechat_draft, "run", run)
     receipt = tmp_path / "receipt.json"
@@ -168,5 +178,5 @@ def replay_private_proof(source: Path, cover: Path, output: Path, captions):
     draft = easel_draft.prepare(meta["title"], meta["digest"], output / "draft.html",
                                 output / meta["cover"], meta["images_expected"])
     platform = PlatformDouble("ok")
-    saved = easel_draft.create_verified(platform, "fixture", {"user_name": "fixture", "ticket": "fixture"}, draft, readback=platform.read)
+    saved = easel_draft.create_verified(platform, "fixture", {"user_name": "fixture", "ticket": "fixture"}, draft)
     return draft_result(saved, meta["images_expected"]).raw_response

@@ -28,7 +28,7 @@ from ..config import settings
 from ..core.enums import AccountHealth, AssetType, ContentType, Platform
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.subprocess import communicate_bounded, stop_process_group
-from .wechat_evidence import BodyImages, compact, receipt_id
+from .wechat_evidence import BodyImages, receipt_id
 from .base import AgentContractAssetRule, AgentContractRendererDescriptor, PublisherBase
 
 # 版本门禁：锁定 vendored Easel 上游 commit，升级须重新审计并更新此常量。
@@ -82,6 +82,15 @@ def _parse_json(stdout: str) -> dict | None:
         return None
 
 
+def _profile_args(credential):
+    base = credential.get("easel_profile_base")
+    return ["--profile-base", base] if isinstance(base, str) and base else []
+
+
+def _matches_account(data, name):
+    return isinstance(data.get("name"), str) and data["name"].strip() == name.strip()
+
+
 class EaselWechatPublisher(PublisherBase):
     platform = Platform.WECHAT_MP
     kind = "easel_wechat_oa"  # namespaced 字符串，持久化 job 列为有界字符串
@@ -109,22 +118,22 @@ class EaselWechatPublisher(PublisherBase):
         }
 
     async def login(self, account_id: int, credential: dict) -> bool:
-        # 扫码须本人操作（Easel UI 递码）；这里只校验会话是否已有效。
-        rc, out, _ = await run_easel_script(["whoami"])
-        data = _parse_json(out)
-        return rc == 0 and bool(data and data.get("loggedIn"))
+        return await self.health_check(account_id, credential) == AccountHealth.HEALTHY
 
     async def health_check(self, account_id: int, credential: dict) -> AccountHealth:
-        rc, out, _ = await run_easel_script(["whoami"])
-        if rc != 0:
-            return AccountHealth.UNKNOWN
+        rc, out, _ = await run_easel_script(["whoami", *_profile_args(credential)])
         data = _parse_json(out)
-        if data is None:
+        if rc != 0 or data is None or data.get("error"):
             return AccountHealth.UNKNOWN
-        return AccountHealth.HEALTHY if data.get("loggedIn") else AccountHealth.EXPIRED
+        if not data.get("loggedIn"):
+            return AccountHealth.EXPIRED
+        name = credential.get("easel_account_name")
+        if name and (not isinstance(name, str) or not _matches_account(data, name)):
+            return AccountHealth.UNKNOWN
+        return AccountHealth.HEALTHY
 
     async def collect_metrics(self, post_id: str, post_url: str | None, credential: dict) -> dict:
-        rc, out, _ = await run_easel_script(["stats"])
+        rc, out, _ = await run_easel_script(["stats", *_profile_args(credential)])
         data = _parse_json(out)
         if rc != 0 or data is None:
             raise NotImplementedError("Easel 发表数据无法读取")
@@ -148,13 +157,12 @@ class EaselWechatPublisher(PublisherBase):
         account = credential.get("easel_account_name")
         if not isinstance(account, str) or not account.strip():
             return PublishResult(success=False, retryable=False, error="请配置本账号的 Easel 公众号名称")
-        base = credential.get("easel_profile_base")
-        profile_args = ["--profile-base", base] if isinstance(base, str) and base else []
+        profile_args = _profile_args(credential)
         rc, out, _ = await run_easel_script(["whoami", *profile_args])
         who = _parse_json(out)
         if rc != 0 or not (who and who.get("loggedIn")):
             return PublishResult(success=False, retryable=False, error="Easel 会话未登录，请先扫码")
-        if not isinstance(who.get("name"), str) or compact(who["name"]) != compact(account):
+        if not _matches_account(who, account):
             return PublishResult(success=False, retryable=False, error="Easel 会话中的公众号与目标账号不符")
 
         from .wechat_mp_api import _render_body_html

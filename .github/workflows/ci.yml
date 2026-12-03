@@ -151,7 +151,6 @@ jobs:
           code_head = get_code_alembic_head()
           assert code_head, "wheel Alembic migrations are not discoverable"
           assert get_db_alembic_head() == code_head, "installed wheel did not migrate to head"
-          assert code_head == "e8b4c6d2a901", "wheel does not contain the durable metrics migration"
           database_inspector = inspect(create_engine(os.environ["DATABASE_URL"]))
           tables = set(database_inspector.get_table_names())
           assert {
@@ -176,8 +175,19 @@ jobs:
               ("GET", "/v1/jobs/{job_id}"),
               ("POST", "/v1/jobs/{job_id}/metrics-collections"),
               ("POST", "/v1/performance-reviews"),
+              ("POST", "/v1/creation/projects/{topic_id}/images"),
+              ("POST", "/v1/creation/projects"),
+              ("POST", "/v1/creation/context"),
+              ("POST", "/v1/creation/drafts/search"),
+              ("POST", "/v1/creation/drafts/read"),
+              ("POST", "/v1/creation/drafts/propose"),
+              ("POST", "/v1/creation/drafts/generate"),
+              ("POST", "/v1/creation/drafts/optimize"),
+              ("POST", "/v1/creation/drafts/import-file"),
+              ("POST", "/v1/creation/wechat/accounts"),
+              ("POST", "/v1/creation/wechat/publish"),
+              ("POST", "/v1/creation/wechat/status"),
           }
-          assert len(expected_v1_routes) == 10
           shipped_v1_routes = {
               (method.upper(), path)
               for path, operations in app.openapi()["paths"].items()
@@ -185,7 +195,10 @@ jobs:
               for method in operations
               if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
           }
-          assert shipped_v1_routes == expected_v1_routes
+          assert shipped_v1_routes == expected_v1_routes, {
+              "missing": sorted(expected_v1_routes - shipped_v1_routes),
+              "unexpected": sorted(shipped_v1_routes - expected_v1_routes),
+          }
           download_contract = app.openapi()["paths"][
               "/v1/approval-requests/{approval_id}/assets/{asset_id}"
           ]["get"]

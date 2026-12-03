@@ -193,7 +193,7 @@ def run(args):
             token = easel._extract_token(page.url)
             if not token:
                 return {"stage": "session_unavailable"}
-            if not args.account or compact(easel._account_identity(page)["name"]) != compact(args.account):
+            if not args.account or easel._account_identity(page)["name"].strip() != args.account.strip():
                 return {"stage": "account_mismatch"}
             editor = easel._editor_ctx(page, token)
             if not editor.get("ticket") or not editor.get("user_name"):
