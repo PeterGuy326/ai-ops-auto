@@ -1,0 +1,26 @@
+name: iOS Share
+
+on:
+  pull_request:
+    paths:
+      - 'ios/CreatorShare/**'
+      - '.github/workflows/ios-share.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    name: Build iOS targets (unsigned simulator)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate and build both targets
+        working-directory: ios/CreatorShare
+        run: |
+          xcodegen generate
+          xcodebuild -project CreatorShare.xcodeproj -scheme CreatorShare \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

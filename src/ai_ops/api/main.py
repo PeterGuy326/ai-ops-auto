@@ -54,6 +54,8 @@ from ..core.schemas import (
 )
 from ..im.routes import router as reference_router
 from ..scheduler.worker import execute_job
+from .profile import router as profile_router
+from .personal_im import router as im_router
 from .agent_v1 import router as agent_v1_router
 from .creator_connections import router as creator_connections_router
 from .media_packages import router as media_packages_router
@@ -165,6 +167,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ai-ops-auto", version="0.1.0", lifespan=lifespan)
 app.include_router(agent_v1_router)
+app.include_router(im_router)
+app.include_router(profile_router)
 app.include_router(creator_connections_router)
 app.include_router(remote_creator_router)
 app.include_router(media_packages_router)
@@ -208,7 +212,11 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         path = request.scope.get("path", "")
-        if path.startswith("/admin/api/"):
+        if path in {"/admin/api/im/send", "/admin/api/im/messages", "/admin/api/profile"}:
+            request.state.admin_browser = True
+            request.scope["path"] = path.removeprefix("/admin/api")
+            request.scope["raw_path"] = request.scope["path"].encode("utf-8")
+        elif path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
             if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
@@ -218,6 +226,14 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
         elif path.startswith("/api/"):
             request.scope["path"] = path[4:]
             request.scope["raw_path"] = request.scope["path"].encode("utf-8")
+        # The deployed reference collector authenticates with X-API-Key.
+        # Scoped assistant and mobile bearers use the personal inbox.
+        if request.scope["path"] == "/im/inbound" and request.method == "POST":
+            if request.headers.get("authorization"):
+                request.scope["path"] = "/personal-im/inbound"
+                request.scope["raw_path"] = b"/personal-im/inbound"
+            elif not request.headers.get("x-api-key"):
+                return JSONResponse({"detail": "missing inbox credentials"}, status_code=401)
         return await call_next(request)
 
 

@@ -132,7 +132,10 @@ jobs:
           import asyncio
           import json
           import hashlib
+          from importlib.util import find_spec
           import os
+          import subprocess
+          import sys
           from pathlib import Path
 
           import ai_ops
@@ -146,6 +149,7 @@ jobs:
           from sqlalchemy import create_engine, inspect
           from ai_ops.agent_contract.cli_commands import agent_app
           from ai_ops.api.main import app
+          from ai_ops.cli import app as console_app
           from ai_ops.content.generator import _load_topic_prompt
           from ai_ops.core.db import (
               _alembic_config,
@@ -153,6 +157,16 @@ jobs:
               get_db_alembic_head,
           )
           from typer.main import get_command
+
+          assert [group.name for group in console_app.registered_groups].count("im") == 1
+          im_commands = ["send", "status"]
+          if find_spec("ai_ops.im") is not None:
+              im_commands.extend(["listen-feishu", "capture-pending", "import-text"])
+          help_env = dict(os.environ, AGENT_PRINCIPALS="intentionally-invalid-for-help")
+          im_console = [str(Path(sys.executable).with_name("ai-ops")), "im"]
+          subprocess.run([*im_console, "--help"], env=help_env, check=True)
+          for name in im_commands:
+              subprocess.run([*im_console, name, "--help"], env=help_env, check=True)
 
           assert _load_topic_prompt("dws").strip(), "wheel topic prompt is not readable"
           code_head = get_code_alembic_head()

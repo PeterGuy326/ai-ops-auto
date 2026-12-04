@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from "react-router-dom"
-import { CalendarDays, ClipboardCheck, FileClock, Files, House, Monitor, Settings, Users, Wrench } from "lucide-react"
+import { CalendarDays, ClipboardCheck, FileClock, Files, House, MessageSquare, Monitor, Settings, UserRound, Users, Wrench } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { api, type Topic } from "@/lib/api"
 
@@ -14,6 +14,8 @@ const navigation = [
   { path: "/calendar", label: "发布日历", icon: CalendarDays },
   { path: "/reviews", label: "发布审核", icon: ClipboardCheck },
   { path: "/jobs", label: "发布记录", icon: FileClock },
+  { path: "/profile", label: "个人画像", icon: UserRound },
+  { path: "/im", label: "IM 发送", icon: MessageSquare },
   { path: "/tools", label: "运营工具", icon: Wrench },
   { path: "/settings", label: "项目设置", icon: Settings },
 ]

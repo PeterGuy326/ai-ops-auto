@@ -43,6 +43,13 @@ def _parse_chat_ids(raw: str) -> list[str]:
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
+def message_args(recipient: str, text: str, *, group: bool) -> list[str]:
+    return [
+        _LARK_CLI_BIN, "im", "+messages-send", "--as", "user",
+        "--chat-id" if group else "--user-id", recipient, "--text", text,
+    ]
+
+
 def send_via_lark_cli(text: str, chat_ids: Iterable[str]) -> bool:
     """通过 lark-cli OpenAPI 发送一条文本消息到指定群。
 
@@ -67,17 +74,7 @@ def send_via_lark_cli(text: str, chat_ids: Iterable[str]) -> bool:
     all_ok = True
 
     for chat_id in chat_id_list:
-        argv = [
-            _LARK_CLI_BIN,
-            "im",
-            "+messages-send",
-            "--as",
-            "user",
-            "--chat-id",
-            chat_id,
-            "--text",
-            text,
-        ]
+        argv = message_args(chat_id, text, group=True)
         try:
             result = subprocess.run(  # noqa: S603 — argv list 形式，无 shell 注入风险
                 argv,

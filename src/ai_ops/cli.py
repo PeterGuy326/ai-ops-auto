@@ -11,11 +11,13 @@ from pydantic_settings import SettingsError
 import typer
 
 from .agent_contract.cli_commands import agent_app
+from .personal_im.cli_commands import register_im_commands
 from .jobhunt.cli_commands import jobhunt_app
 from .materials.cli_commands import materials_app
 from .news.cli_commands import news_app
 from .im.cli_commands import im_app as reference_im_app, reference_app
 from .plugin_commands import plugin_app
+from .profile.cli_commands import profile_app
 from .reports.cli_commands import report_app
 
 app = typer.Typer(
@@ -354,6 +356,8 @@ app.add_typer(reference_app, name="reference")
 
 # 素材库：手机照片 / 视频 0 步入库（百度网盘相册同步）
 app.add_typer(materials_app, name="materials")
+register_im_commands(app)
+app.add_typer(profile_app, name="profile")
 
 
 def main() -> None:
