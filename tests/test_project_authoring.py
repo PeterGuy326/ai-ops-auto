@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 
 from ai_ops.api import project_writing, story_angles
 from ai_ops.core.models import (
-    Account, ApprovalRequest, Article, ArticleEditorial, PublicationPlan, PublishJob, Topic, WritingVoice,
+    Account, ApprovalRequest, Article, ArticleEditorial, CandidateAnglePlan, PublicationPlan, PublishJob, Topic, WritingVoice,
 )
 from ai_ops.news import project_news
 from tests.test_ui_auth_security import ui_app as ui_app
@@ -229,6 +229,10 @@ def test_approved_angles_require_real_project_sources_and_save_one_full_draft(au
     assert c.get(path).json()["options"] == [] and c.post(draft, json=choose).status_code == 409
     choose["revision"] = c.post(path).json()["revision"]
     article_id = c.post(draft, json=choose).json()["article_id"]
+    assert c.post(draft, json=choose).json()["article_id"] == article_id
+    with sessions.begin() as db:
+        saved = db.get(CandidateAnglePlan, (a, item["id"]))
+        saved.plan = {**saved.plan, "source": {key: value for key, value in saved.plan["source"].items() if key != "series"}}
     assert c.post(draft, json=choose).json()["article_id"] == article_id
     assert c.post(draft, json={**choose, "index":1}).status_code == 409
     created = c.get(f"/articles/{article_id}").json()
