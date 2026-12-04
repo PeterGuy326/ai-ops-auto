@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from ai_ops.config import settings
 from ai_ops.content import douyin_cli_commands as commands
 from ai_ops.content.douyin_pack import MediaFile, Pack, Source, _sha256, source_digest
+from ai_ops.core import db as core_db
 from ai_ops.core.enums import Platform, PublisherKind
 from ai_ops.core.models import Account, Article, PublishJob, Topic
 from ai_ops.publishers.douyin_open_api import DouyinOpenApiPublisher
@@ -35,7 +36,7 @@ def test_stage_preserves_source_and_requires_review_with_no_duplicate_drafts(ui_
     client.headers["X-API-Key"] = "prod-ui-secret"
     monkeypatch.setattr(settings, "data_dir", tmp_path / "data")
     monkeypatch.setattr(settings, "douyin_open_api_asset_root", tmp_path / "data")
-    monkeypatch.setattr(commands, "session_scope", factory.begin)
+    monkeypatch.setattr(core_db, "SessionLocal", factory)
     video = tmp_path / "video.mp4"
     video.write_bytes(b"small fixture")
     with factory.begin() as db:

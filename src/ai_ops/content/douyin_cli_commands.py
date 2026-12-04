@@ -14,15 +14,9 @@ import typer
 from sqlalchemy import select
 
 from ..agent_contract.digest import canonical_sha256
-from ..config import settings
-from ..core.db import session_scope
 from ..core.enums import AssetType, ContentType, Platform
 from ..core.models import Account, Article, Asset, Topic
 from ..core.schemas import ArticleIn, AssetRef, PublishContent
-from ..publishers.douyin_open_api import validate_content
-from ..runtime.account_lease import AccountOperationLease, AccountOperationLeaseTimeout
-from .douyin_pack import MAX_ARTICLE_CHARS, Pack, _sha256, create_pack, source_digest
-from .manager import attach_asset, create_article, get_article
 
 douyin_app = typer.Typer(help="抖音：核对官方 CLI、生成图文和视频预览、登记待审视频稿")
 
@@ -84,10 +78,15 @@ def prepare(
     narrate: Annotated[bool, typer.Option(help="使用本机中文语音生成配音")] = False,
 ):
     """Convert a Markdown file or a workbench article to a review pack."""
+    from .douyin_pack import MAX_ARTICLE_CHARS, create_pack
+
     try:
         if (article_id is None) == (markdown is None):
             raise ValueError("请选择 --article-id 或 --markdown")
         if article_id is not None:
+            from ..core.db import session_scope
+            from .manager import get_article
+
             with session_scope() as session:
                 source = get_article(session, article_id)
             if topic_id is not None and topic_id != source.topic_id:
@@ -111,6 +110,8 @@ def prepare(
 
 
 def _read_pack(directory):
+    from .douyin_pack import Pack
+
     manifest = directory / "manifest.json"
     if manifest.stat().st_size > 65_536:
         raise ValueError("预览包清单过大")
@@ -122,6 +123,9 @@ def _read_pack(directory):
 
 
 def _store_video(video, digest):
+    from ..config import settings
+    from .douyin_pack import _sha256
+
     root = settings.douyin_open_api_asset_root.expanduser().resolve() / "douyin-packs"
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     if root.is_symlink():
@@ -152,6 +156,13 @@ def _store_video(video, digest):
 
 
 async def _stage_pack(pack, video, account_id, visibility):
+    from ..config import settings
+    from ..core.db import session_scope
+    from ..publishers.douyin_open_api import validate_content
+    from ..runtime.account_lease import AccountOperationLease
+    from .douyin_pack import source_digest
+    from .manager import attach_asset, create_article, get_article
+
     if pack.topic_id is None:
         raise ValueError("请在生成 Markdown 预览包时指定工作台 --topic-id")
     private_status = {Visibility.PRIVATE: 1, Visibility.FRIENDS: 2, Visibility.PUBLIC: 0}[visibility]
@@ -204,7 +215,7 @@ def stage(
     try:
         manifest, video = _read_pack(pack)
         draft_id, status = asyncio.run(_stage_pack(manifest, video, account_id, visibility))
-    except (AccountOperationLeaseTimeout, LookupError, OSError, ValueError) as exc:
+    except (LookupError, OSError, ValueError) as exc:
         _fail(exc)
     typer.echo(json.dumps({"article_id": draft_id, "status": status, "visibility": visibility},
                           ensure_ascii=False))
