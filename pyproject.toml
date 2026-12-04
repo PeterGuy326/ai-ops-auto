@@ -102,6 +102,8 @@ include-package-data = true
 # 顶层资源会被放入 wheel 的 share/ai-ops-auto/ 下，便于部署器与
 # 运维工具发现。源码/可编辑安装仍按仓库相对路径读取这些文件。
 [tool.setuptools.data-files]
+"share/ai-ops-auto/docs" = ["docs/editorial-line.md"]
+"share/ai-ops-auto/docs/styles" = ["docs/styles/fengji-v1.json"]
 "share/ai-ops-auto/prompts/accounts" = ["prompts/accounts/*.md"]
 "share/ai-ops-auto/prompts/platform_style" = ["prompts/platform_style/*.md"]
 "share/ai-ops-auto/prompts/topics" = ["prompts/topics/*.md"]

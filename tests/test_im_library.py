@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from ai_ops.agent_contract.creation import CreatorControlPlane
 from ai_ops.api.main import app
@@ -16,10 +17,10 @@ from ai_ops.api import project_writing, story_angles
 from ai_ops.api.agent_v1 import get_creator_control_plane
 from ai_ops.config import settings
 from ai_ops.core.models import (
-    ApprovalRequest, Article, CandidateAnglePlan, PublicationPlan, PublishJob, Topic,
+    ApprovalRequest, Article, ArticleEditorial, CandidateAnglePlan, PublicationPlan, PublishJob, Topic,
 )
 from ai_ops.im import feishu, snapshot, store
-from ai_ops.news import project_news
+from ai_ops.news import editorial_line, project_news
 from tests.test_ui_auth_security import ui_app as ui_app
 
 
@@ -426,7 +427,7 @@ def test_explicit_material_reference_is_scoped_pinned_and_compared(owner, author
 
 
 def test_author_can_select_capture_when_drafting_an_existing_approved_topic(owner, authored_snapshot, monkeypatch):
-    client, _ = owner
+    client, sessions = owner
     first = client.post("/topics", json={"name": "已批准选题的项目"}).json()["id"]
     other = client.post("/topics", json={"name": "不同项目"}).json()["id"]
     item = project_news.add_manual(first, "独立选题", "经本人批准", "https://example.test/evidence")
@@ -442,7 +443,9 @@ def test_author_can_select_capture_when_drafting_an_existing_approved_topic(owne
                 {"question": "哪里能查证？", "opening": "查看证据。", "article_ids": [], "missing": []},
             ])
         chosen, = payload["作者指定的参考格式"]
-        assert chosen["参考编号"] == 1
+        assert chosen["参考编号"] == 1 and chosen["开头方式"] == "提问"
+        assert payload["内容路线"] == editorial_line.read_line() and payload["文风"]
+        assert "这句全文" not in str(payload) and authored_snapshot not in str(payload)
         return schema(title="按选题出稿", body="独立的正文。")
 
     monkeypatch.setattr(story_angles, "generate", generate)
@@ -451,9 +454,31 @@ def test_author_can_select_capture_when_drafting_an_existing_approved_topic(owne
     choice = {"index": 0, "question": "明确的读者问题？", "opening": "负责人输入。",
               "revision": revision, "reference_ids": [1]}
     assert client.post(path + "/draft", params={"topic_id": other}, json=choice).status_code == 404
+    def failed_association(*args):
+        raise IntegrityError("isolated association write", {}, RuntimeError("isolated failure"))
+
+    with monkeypatch.context() as failure:
+        failure.setattr(story_angles.references, "with_association", failed_association)
+        assert client.post(path + "/draft", params={"topic_id": first}, json=choice).status_code == 409
+    with sessions() as db:
+        assert db.get(CandidateAnglePlan, (first, item["id"])).article_id is None
+        assert db.scalar(select(func.count()).select_from(Article)) == 0
+        assert db.scalar(select(func.count()).select_from(ArticleEditorial)) == 0
+
     result = client.post(path + "/draft", params={"topic_id": first}, json=choice)
     assert result.status_code == 200, result.text
     article_id = result.json()["article_id"]
     linked = client.get(f"/topics/{first}/articles/{article_id}/references").json()
-    assert linked["versions"][0]["inputs"][0]["message_id"] == "om_sample"
+    version, = linked["versions"]
+    assert version["version"] == linked["current"]["version"]
+    assert version["inputs"][0]["message_id"] == "om_sample"
+    assert "reference_versions" not in client.get(f"/articles/{article_id}").json()["extra"]
     assert client.post(path + "/draft", params={"topic_id": first}, json=choice).json()["article_id"] == article_id
+    assert client.post(path + "/draft", params={"topic_id": first}, json={**choice, "reference_ids": []}).status_code == 409
+    quick = client.post(f"/news/candidates/{item['id']}/quick-draft", params={"topic_id": first})
+    assert quick.json()["article_id"] == article_id
+    assert client.post(f"/articles/{article_id}/approve").status_code == 400
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(Article)) == 1
+        assert db.scalar(select(func.count()).select_from(ArticleEditorial)) == 1
+        assert db.scalar(select(func.count()).select_from(PublishJob)) == 0

@@ -4,6 +4,8 @@ import { useQuery } from "@tanstack/react-query"
 import { api } from "@/lib/api"
 import { hasCover } from "@/lib/article-labels"
 import { ArticleCover } from "@/components/article-cover"
+import { ProjectSeries } from "@/components/project-series"
+import { ProjectAutomationSummary } from "@/components/project-automation-summary"
 import { ProjectCalendar } from "@/components/project-calendar"
 import { WorkspaceTasks } from "@/components/workspace-tasks"
 import { ManuscriptTable } from "@/components/manuscript-table"
@@ -38,6 +40,8 @@ export default function Workspace() {
       <div className="cover-copy"><div className="cover-caption"><Pencil/>{feature ? feature.status==="draft" && !feature.extra?.platform_archive ? "继续创作" : "最近稿件" : project.name}</div>
         <h2>{feature?.title ?? (articles.isPending ? "正在载入稿件…" : "开始你的第一篇稿件")}</h2>{feature ? <Link className="btn" to={detail(feature.id)}>打开稿件<ArrowRight/></Link> : articles.isSuccess && compose}</div>
     </section><ProjectCalendar topicId={project.id}/></div>
+    <ProjectAutomationSummary topicId={project.id}/>
+    <ProjectSeries topicId={project.id}/>
     <section className="panel recent-panel"><div className="panel-heading"><h2>最近稿件</h2><Link className="link-button" to={"/articles"+suffix}>查看全部<ChevronRight/></Link></div>
       {rows.length ? <ManuscriptTable groups={rows.slice(0,5).map(a=>[a])}/> : <p className="empty">{articles.isPending ? "正在载入…" : "本项目暂无稿件"}</p>}</section>
   </>

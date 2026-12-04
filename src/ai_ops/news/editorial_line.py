@@ -9,6 +9,7 @@ line, so editing the line invalidates earlier verdicts automatically.
 from __future__ import annotations
 
 import hashlib
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -21,6 +22,8 @@ from ..core.models import Article
 from . import editorial
 
 LINE_FILE = Path(__file__).resolve().parents[3] / "docs" / "editorial-line.md"
+if not LINE_FILE.is_file():
+    LINE_FILE = Path(sys.prefix) / "share/ai-ops-auto/docs/editorial-line.md"
 REVIEW_KEY = "editorial_review"
 
 
@@ -40,8 +43,8 @@ def read_line() -> str:
     return LINE_FILE.read_text(encoding="utf-8")
 
 
-def line_hash() -> str:
-    return hashlib.sha256(read_line().encode("utf-8")).hexdigest()[:12]
+def line_hash(line=None) -> str:
+    return hashlib.sha256((read_line() if line is None else line).encode("utf-8")).hexdigest()[:12]
 
 
 def _package_of(article: Article) -> str | None:
@@ -82,13 +85,13 @@ def current(a: Article) -> dict | None:
     return None
 
 
-async def judge(group: list[Article]) -> Verdict:
+async def judge(group: list[Article], line=None) -> Verdict:
     """Ask the local model whether this package belongs to the line."""
     master = master_of(group)
     editions = [{"platform": p, "title": a.title, "chars": len(a.body or "")}
                 for a in group for p in (a.target_platforms or [])]
     payload = {
-        "路线": read_line(),
+        "路线": read_line() if line is None else line,
         "这套稿": {
             "母稿标题": master.title,
             "母稿正文": (master.body or "")[:6000],
@@ -108,11 +111,11 @@ async def judge(group: list[Article]) -> Verdict:
     return await editorial.structured(Verdict, system, payload)
 
 
-def record(group: list[Article], verdict: Verdict) -> dict:
+def record(group: list[Article], verdict: Verdict, line=None) -> dict:
     """Store the verdict on every article of the package. Returns the stored record."""
     stored = {
         **verdict.model_dump(),
-        "line_hash": line_hash(),
+        "line_hash": line_hash(line),
         "reviewed_at": datetime.now(UTC).isoformat(),
         "article_ids": [a.id for a in group],
     }
@@ -127,14 +130,15 @@ def record(group: list[Article], verdict: Verdict) -> dict:
 
 async def review_all(only_stale: bool = True) -> dict:
     """Judge every pipeline package. With only_stale, skip packages already judged on this line."""
-    out = {"line_hash": line_hash(), "reviewed": [], "skipped": [], "failed": []}
+    line = read_line()
+    out = {"line_hash": line_hash(line), "reviewed": [], "skipped": [], "failed": []}
     for pkg, group in packages().items():
         if only_stale and all(current(a) for a in group):
             out["skipped"].append({"package": pkg, "article_ids": [a.id for a in group],
                                    "conforms": current(group[0])["conforms"]})
             continue
         try:
-            stored = record(group, await judge(group))
+            stored = record(group, await judge(group, line), line)
             out["reviewed"].append({"package": pkg, **stored})
         except Exception as exc:  # keep going; one package must not block the rest
             out["failed"].append({"package": pkg, "error": str(exc)[:200]})

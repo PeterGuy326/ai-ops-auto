@@ -867,6 +867,12 @@ class AgentControlPlane:
                 "Content, assets, targets, or timing changed after planning",
                 status_code=409,
             )
+        from ..content.distributor import require_editorial_review
+
+        try:
+            require_editorial_review(session, plan.article)
+        except ValueError as exc:
+            raise AgentContractError("editorial_review_required", str(exc), status_code=409) from exc
         accounts = self._validate_current_targets(
             session,
             targets,

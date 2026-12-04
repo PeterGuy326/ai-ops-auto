@@ -20,6 +20,8 @@ import { Textarea } from "@/components/ui/textarea"
 import { creatorChannel } from "@/lib/creator-channels"
 import { QueryError } from "@/components/query-error"
 import { PlatformWorkLinks } from "@/components/platform-work-links"
+import { NewsReviewResult } from "@/components/project-writing-review"
+import { SeriesEditor } from "@/components/project-series"
 import { StudioEditor } from "@/components/studio-editor"
 import { ManuscriptWorkbench } from "@/components/manuscript-workbench"
 import { ManuscriptReferencesPanel } from "@/components/manuscript-references"
@@ -172,7 +174,7 @@ function Detail({ article }: { article: Article }) {
   const lineQ = useQuery({ queryKey: ["editorial-line"], queryFn: api.editorialLine, enabled: !!review, staleTime: 0 })
   const reviewStale = Boolean(review && lineQ.data && review.line_hash !== lineQ.data.line_hash)
   const archive = article.extra?.platform_archive
-  const source = article.extra?._tech_news?.source_url
+  const source = article.extra?._tech_news?.source_url ?? article.extra?.candidate_angle?.source_url
   const github = article.extra?._tech_news?.github_target
   const localDraft = isLocalDraft(article)
   const platforms = article.target_platforms.map(p => platformNames[p] ?? p)
@@ -203,6 +205,9 @@ function Detail({ article }: { article: Article }) {
             <dd>{item}</dd>
           </Fragment>)}
         </dl>
+        <SeriesEditor key={article.id} article={article}/>
+        {(article.extra?.project_news || article.extra?.candidate_angle) && localDraft &&
+          <NewsReviewResult topicId={article.topic_id} articleId={article.id}/>}
         {source && /^https?:\/\//i.test(source) && <a href={source} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground">
           <Newspaper className="size-3.5"/>新闻原文
         </a>}

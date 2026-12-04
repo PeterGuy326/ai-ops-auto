@@ -503,7 +503,10 @@ async def editions(article_id: int, data: EditionSelection, db: DB):
         copies.update(generated.model_dump())
     for platform, copy in copies.items():
         check_facts(art.title + "\n" + art.body, copy["title"] + "\n" + copy["body"])
+        inherited = {key: art.extra[key] for key in ("series", "project_news", "candidate_angle")
+                     if key in (art.extra or {})}
         variant = Article(
+            extra=inherited,
             topic_id=art.topic_id,
             content_type=art.content_type,
             target_platforms=[platform],

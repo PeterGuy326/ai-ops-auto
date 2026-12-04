@@ -102,6 +102,9 @@ export type Article = {
     _tech_news?: { package?: string; edition?: string; source_url?: string; github_target?: string };
     platform_archive?: { account: string; kind: string; url?: string; creator_url?: string; wx_id?: string; private?: boolean; summary?: string; date?: string };
     // 流水线稿的内容路线审核结果；stale 由前端按 line_hash 判断显示
+    series?: string[];
+    project_news?: boolean;
+    candidate_angle?: { source_url?: string };
     editorial_review?: { conforms: boolean; column: string; hands_on: string; reason: string; fix: string | null; line_hash: string; reviewed_at: string };
   };
   publication_links?: { platform: string; url: string }[];
@@ -291,12 +294,20 @@ type NewsSource = { name: string; url: string; enabled: boolean }
 export type NewsCandidate = {
   id: string; title: string; source: string; url: string; summary: string; created: string
   status: "pending" | "approved" | "skipped"; decided_at: string | null; topic_id: number
-  matches: string[]; handoffs: Record<string,string>
+  matches: string[]; handoffs: Record<string,string>; draft_id: number | null; offered_at: string | null; draft_requested: boolean
+  recommended?: boolean; priority?: number; selection: {eligible: boolean; series: string[]; reason: string} | null
 }
 export type NewsRules = { criteria: string; keywords: string[] }
 export type NewsBinding = { group: string; roles: Record<string,string>; recipient: string; repository: string }
+export type NewsPolicy = { mode: "guided" | "pinned" | "autonomous"; candidate_id: string | null; automation_id: string | null }
+export type NewsRun = { at?: string; status?: string; message?: string }
+export type SeriesStats = {
+  published_total: number
+  series: { id: string; name: string; target: number; actual: number; gap: number; published: number; drafts: number }[]
+}
 export type ProjectNewsDesk = {
   topic_id: number; feeds: NewsDesk["feeds"]; candidates: NewsCandidate[]; rules: NewsRules; binding: NewsBinding; collaboration_enabled: boolean
+  policy: NewsPolicy; poll: NewsRun; run: NewsRun
 }
 
 export type NewsDesk = {
@@ -346,15 +357,26 @@ export const api = {
   newsLoginOptions: () => request<Record<string, { method: "browser" | "official" | "configured"; metrics: boolean; reviewed_delivery: "draft" | "submit" | null }>>("/news/login-options"),
   newsDesk: () => request<NewsDesk>("/news/desk"),
   projectNews: (id: number) => request<ProjectNewsDesk>(`/news/desk?topic_id=${id}`),
-  scanProjectNews: (id: number) => post<{errors: Record<string,string>; found: number}>(`/news/scan?topic_id=${id}`, {}),
+  scanProjectNews: (id: number) => post<{errors: Record<string,string>; found: number; inserted: number}>(`/news/scan?topic_id=${id}`, {}),
   addNewsSource: (source: Pick<NewsSource, "name" | "url">, id?: number) =>
     post<NewsSource>("/news/sources" + (id ? `?topic_id=${id}` : ""), source),
   setNewsSourceEnabled: (source: Pick<NewsSource, "name" | "enabled">, id?: number) =>
     request<NewsSource>("/news/sources" + (id ? `?topic_id=${id}` : ""), { method: "PATCH", body: JSON.stringify(source) }),
   addNewsCandidate: (id: number, candidate: {title:string;summary:string;url:string}) =>
     post<NewsCandidate>(`/news/candidates?topic_id=${id}`, candidate),
-  decideNewsCandidate: (id:number, code:string, status:NewsCandidate["status"]) =>
-    request<NewsCandidate>(`/news/candidates/${encodeURIComponent(code)}?topic_id=${id}`, {method:"PATCH",body:JSON.stringify({status})}),
+  decideNewsCandidate: (id:number, code:string, status:NewsCandidate["status"], requestDraft = false) =>
+    request<NewsCandidate>(`/news/candidates/${encodeURIComponent(code)}?topic_id=${id}`, {method:"PATCH",body:JSON.stringify({status,request_draft:requestDraft})}),
+  quickNewsDraft: (id:number, code:string) =>
+    post<{article_id:number}>(`/news/candidates/${encodeURIComponent(code)}/quick-draft?topic_id=${id}`, {}),
+  saveNewsPolicy: (id:number, policy:NewsPolicy) =>
+    request<NewsPolicy>(`/news/project-policy?topic_id=${id}`, {method:"PUT",body:JSON.stringify(policy)}),
+  newsAutomation: (id:number) => request<{
+    state: "unbound" | "disabled" | "enabled" | "unavailable"; agent?: string; schedule?: string
+    last?: number | string; last_status?: string; overdue?: boolean; workspace?: string; poll: NewsRun; run: NewsRun
+  }>(`/news/automation?topic_id=${id}`),
+  series: (id:number) => request<SeriesStats>(`/news/series?topic_id=${id}`),
+  saveSeries: (topic:number,id:number,tags:string[]) =>
+    request<{tags:string[]}>(`/news/series/${id}?topic_id=${topic}`,{method:"PUT",body:JSON.stringify({tags})}),
   saveNewsRules: (id:number, rules:NewsRules) =>
     request<NewsRules>(`/news/candidate-rules?topic_id=${id}`, {method:"PUT",body:JSON.stringify(rules)}),
   newsCollaboration: (id:number) => request<{enabled:boolean}>(`/news/project-binding?topic_id=${id}`),

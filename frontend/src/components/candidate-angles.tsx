@@ -38,7 +38,8 @@ function AngleEditor({ topicId, candidateId }: { topicId: number; candidateId: s
     revision:plan.data?.revision,index,question:chosen?.question,opening:chosen?.opening,reference_ids:referenceIds,
   }),onSuccess:async data=>{
     cache.setQueryData(key,data)
-    await cache.invalidateQueries({queryKey:["articles"]})
+    await Promise.all([cache.invalidateQueries({queryKey:["articles"]}),
+      cache.invalidateQueries({queryKey:["news-desk",topicId]}),cache.invalidateQueries({queryKey:["series",topicId]})])
   }})
   return <div className="mt-3 space-y-3 text-sm">
     <QueryError error={plan.error || suggest.error || draft.error}/>

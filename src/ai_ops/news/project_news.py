@@ -12,7 +12,11 @@ import sqlite3
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import sources, workflow
+from sqlalchemy import select
+
+from ..core.models import CandidateAnglePlan
+
+from . import series, sources, workflow
 
 
 class CandidateMissing(ValueError):
@@ -41,6 +45,10 @@ def ledger(topic_id: int):
         db.execute("""CREATE TABLE IF NOT EXISTS handoffs (
             candidate_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL,
             PRIMARY KEY(candidate_id,author))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS candidate_workflow (
+            candidate_id TEXT PRIMARY KEY REFERENCES candidates(id),
+            classification TEXT, offered_at TEXT, draft_requested INTEGER NOT NULL DEFAULT 0,
+            retry_at TEXT)""")
         yield db
 
 
@@ -48,9 +56,13 @@ RULES = {"criteria": "", "keywords": []}
 BINDING = {"group": "", "roles": {}, "recipient": "", "repository": ""}
 
 
+POLICY = {"mode": "guided", "candidate_id": None, "automation_id": None}
+SETTINGS = {"rules": RULES, "binding": BINDING, "policy": POLICY, "poll": {}, "run": {}}
+
+
 def setting(db, name):
     row = db.execute("SELECT value FROM project_settings WHERE name=?", (name,)).fetchone()
-    return json.loads(row["value"]) if row else (RULES if name == "rules" else BINDING).copy()
+    return json.loads(row["value"]) if row else SETTINGS[name].copy()
 
 
 def save_setting(topic_id, name, value):
@@ -106,37 +118,73 @@ def add_manual(topic_id, title, summary, url="", *, identity=None, source="手�
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("来源链接须为 HTTPS 网址")
-    identity = identity or uuid4().hex[:12].upper()
     with ledger(topic_id) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if identity is None:
+            source_key, normalized_title = series.url_key(url), series.title_key(title)
+            earlier = next((row["id"] for row in db.execute(
+                "SELECT id,title,url FROM candidates ORDER BY status='approved' DESC,created,id")
+                if series.title_key(row["title"]) == normalized_title
+                or (source_key and series.url_key(row["url"]) == source_key)), None)
+            identity = earlier or uuid4().hex[:12].upper()
         db.execute("""INSERT INTO candidates(id,title,source,url,summary,created)
             VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
             (identity, title, source, url, summary, datetime.now(UTC).isoformat()))
     return candidate(topic_id, identity)
 
 
-def decide(topic_id, candidate_id, status):
+def decide(topic_id, candidate_id, status, *, request_draft=False):
     if status not in {"approved", "skipped", "pending"}:
         raise ValueError("选题状态无效")
     with ledger(topic_id) as db:
+        db.execute("BEGIN IMMEDIATE")
+        policy = setting(db, "policy")
+        check_focus(policy, candidate_id)
+        if request_draft:
+            offered = db.execute("SELECT offered_at FROM candidate_workflow WHERE candidate_id=?",
+                                 (candidate_id,)).fetchone()
+            if status != "approved" or policy["mode"] != "autonomous" or not offered or not offered[0]:
+                raise CandidateNotApproved("请先由自动化送审，再为该题批准排队出稿")
         # Repeating a decision keeps the first recorded decision time.
         result = db.execute("""UPDATE candidates SET
             decided_at=CASE WHEN status=? THEN decided_at ELSE ? END, status=? WHERE id=?""",
             (status, None if status == "pending" else datetime.now(UTC).isoformat(), status, candidate_id))
         if not result.rowcount:
             raise CandidateMissing("本项目没有这条可修改的选题")
+        db.execute("""INSERT INTO candidate_workflow(candidate_id,draft_requested)
+            VALUES (?,?) ON CONFLICT(candidate_id) DO UPDATE SET
+            draft_requested=excluded.draft_requested, retry_at=NULL""",
+            (candidate_id, int(status == "approved" and request_draft)))
     return candidate(topic_id, candidate_id)
 
 
-async def scan(topic_id, hours=168, query=""):
+async def scan(topic_id, hours=168, query="", *, session=None):
     stories, errors = await sources.discover(directory(topic_id), hours, query, seed_defaults=False)
+    published = series.published_keys(session, topic_id) if session is not None else (set(), set())
     with ledger(topic_id) as db:
+        db.execute("BEGIN IMMEDIATE")
+        urls, titles = {}, {}
+        for row in db.execute("SELECT id,title,url FROM candidates ORDER BY status='approved' DESC,created,id"):
+            urls.setdefault(series.url_key(row["url"]), row["id"])
+            titles.setdefault(series.title_key(row["title"]), row["id"])
+        inserted = 0
         for story in stories:
+            if series.matches_published({"title": story.title, "url": story.url}, published):
+                continue
+            url, title = series.url_key(story.url), series.title_key(story.title)
+            existing = urls.get(url) or titles.get(title)
+            if existing:
+                db.execute("""UPDATE candidates SET title=?,summary=?
+                    WHERE id=? AND url=? AND source=? AND status='pending'""",
+                    (story.title, story.excerpt, existing, story.url, story.source))
+                continue
             identity = sha256(f"{topic_id}:{story.url}".encode()).hexdigest()[:12].upper()
-            db.execute("""INSERT INTO candidates(id,title,source,url,summary,created)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                title=excluded.title, summary=excluded.summary WHERE candidates.status='pending'""",
+            changed = db.execute("""INSERT INTO candidates(id,title,source,url,summary,created)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
                 (identity, story.title, story.source, story.url, story.excerpt, story.published))
-    return {"errors": errors, "found": len(stories)}
+            inserted += changed.rowcount
+            urls[url], titles[title] = identity, identity
+    return {"errors": errors, "found": len(stories), "inserted": inserted}
 
 
 def legacy_preview(topic_id):
@@ -196,7 +244,7 @@ def collaboration_enabled(db, topic_id):
             or (github_ops.snapshot() or {}).get("topic_id") == topic_id)
 
 
-def snapshot(topic_id):
+def snapshot(topic_id, session=None):
     with ledger(topic_id) as db:
         rules = setting(db, "rules")
         binding = setting(db, "binding")
@@ -204,6 +252,10 @@ def snapshot(topic_id):
         feeds = [dict(row) for row in db.execute(
             "SELECT name,url,enabled,last_check,last_error FROM feeds ORDER BY name")]
         rows = [dict(row) for row in db.execute("SELECT * FROM candidates ORDER BY created DESC,id")]
+        policy = setting(db, "policy")
+        poll = setting(db, "poll")
+        run = setting(db, "run")
+        review = {row["candidate_id"]: dict(row) for row in db.execute("SELECT * FROM candidate_workflow")}
         notes = {}
         for code, author, body in db.execute("SELECT candidate_id,author,body FROM handoffs"):
             notes.setdefault(code, {})[author] = body
@@ -214,12 +266,50 @@ def snapshot(topic_id):
     for feed in feeds:
         feed["count"] = counts[feed["name"]]
     rows.extend(legacy_approvals(topic_id))
+    if session is not None:
+        keys = series.published_keys(session, topic_id)
+        rows = [row for row in rows if not series.matches_published(row, keys)]
+        drafts = dict(session.execute(select(CandidateAnglePlan.candidate_id, CandidateAnglePlan.article_id)
+                                      .where(CandidateAnglePlan.topic_id == topic_id)).all())
+    else:
+        drafts = {}
+    enabled = {feed["name"] for feed in feeds if feed["enabled"]}
+    unique = []
+    titles, urls = set(), set()
+    for row in sorted(rows, key=lambda row: (bool(drafts.get(row["id"])), row["status"] == "approved",
+                                             row["status"] == "skipped", row["created"]), reverse=True):
+        title, url = series.title_key(row["title"]), series.url_key(row["url"])
+        if policy["mode"] != "pinned" and (title in titles or (url and url in urls)):
+            continue
+        unique.append(row)
+        titles.add(title)
+        urls.add(url)
+    rows = unique
     for row in rows:
+        row["draft_id"] = drafts.get(row["id"])
+        row["source_enabled"] = row["source"] in enabled
         text = (row["title"] + " " + row["summary"]).casefold()
         row["matches"] = [word for word in rules["keywords"] if word.casefold() in text]
-    rows.sort(key=lambda row: (len(row["matches"]), row["created"], row["id"]), reverse=True)
+        info = review.get(row["id"], {})
+        row["selection"] = json.loads(info["classification"]) if info.get("classification") else None
+        row["offered_at"] = info.get("offered_at")
+        row["draft_requested"] = bool(info.get("draft_requested"))
+    if policy["mode"] == "pinned":
+        rows = [row for row in rows if row["id"] == policy["candidate_id"]]
+    if session is not None:
+        from . import project_selection
+
+        rows = project_selection.annotate(session, topic_id, policy, rules, rows)
+    else:
+        rows.sort(key=lambda row: (len(row["matches"]), row["created"], row["id"]), reverse=True)
     return {"topic_id": topic_id, "feeds": feeds, "candidates": rows, "rules": rules, "binding": binding,
-            "collaboration_enabled": collaboration}
+            "collaboration_enabled": collaboration, "policy": policy, "poll": poll, "run": run}
+
+
+def check_focus(policy, candidate_id):
+    if policy["mode"] == "pinned" and policy["candidate_id"] != candidate_id:
+        raise CandidateNotApproved("当前仅处理作者指定的选题")
+
 
 
 def save_binding(topic_id, binding):
