@@ -18,13 +18,18 @@ from ..core.enums import AssetType, ContentType, Platform
 from ..core.models import Account, Article, Asset, Topic
 from ..core.schemas import ArticleIn, AssetRef, PublishContent
 
-douyin_app = typer.Typer(help="抖音：核对官方 CLI、生成图文和视频预览、登记待审视频稿")
+douyin_app = typer.Typer(help="抖音：核对官方 CLI、生成图文和视频预览、登记待审稿")
 
 
 class Visibility(str, Enum):
     PRIVATE = "private"
     FRIENDS = "friends"
     PUBLIC = "public"
+
+
+class MediaFormat(str, Enum):
+    VIDEO = "video"
+    CAROUSEL = "carousel"
 
 
 def _fail(exc):
@@ -109,44 +114,46 @@ def prepare(
     typer.echo(f"{out.resolve()} | {len(pack.carousel)} 张图文卡片 | {pack.duration_seconds:.1f} 秒视频")
 
 
-def _read_pack(directory):
+def _read_pack(directory, medium):
     from .douyin_pack import Pack
 
     manifest = directory / "manifest.json"
     if manifest.stat().st_size > 65_536:
         raise ValueError("预览包清单过大")
     pack = Pack.model_validate_json(manifest.read_bytes())
-    video = directory / "video.mp4"
-    if pack.video.path != video.name or video.is_symlink() or not video.is_file():
+    if medium == MediaFormat.CAROUSEL:
+        expected = [f"carousel/{index:02d}.png" for index in range(1, len(pack.carousel) + 1)]
+        if (directory / "carousel").is_symlink() or [asset.path for asset in pack.carousel] != expected:
+            raise ValueError("图文与预览包的原顺序不符")
+    elif pack.video.path != "video.mp4":
         raise ValueError("预览包没有可用的本地 video.mp4")
-    return pack, video
+    return pack
 
 
-def _store_video(video, digest):
+def _store_media(source, digest, max_bytes):
     from ..config import settings
     from .douyin_pack import _sha256
 
     root = settings.douyin_open_api_asset_root.expanduser().resolve() / "douyin-packs"
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     if root.is_symlink():
-        raise ValueError("抖音视频存储目录不能是符号链接")
-    destination = root / f"{digest}.mp4"
+        raise ValueError("抖音素材存储目录不能是符号链接")
+    destination = root / f"{digest}{source.suffix}"
     if destination.is_symlink():
-        raise ValueError("抖音视频存储文件不能是符号链接")
-    size = video.stat().st_size
-    if not 0 < size <= settings.douyin_open_api_max_video_bytes:
-        raise ValueError("预览视频超出抖音 API 允许的本地传输大小")
-    if _sha256(video) != digest:
-        raise ValueError("视频与预览包的清单摘要不匹配")
+        raise ValueError("抖音素材存储文件不能是符号链接")
+    if source.is_symlink() or not source.is_file() or not 0 < source.stat().st_size <= max_bytes:
+        raise ValueError("素材超出抖音 API 允许的本地传输大小或文件规格")
+    if _sha256(source) != digest:
+        raise ValueError("素材与预览包的清单摘要不匹配")
     if not destination.exists():
         with NamedTemporaryFile(dir=root, delete=False) as output:
             temporary = Path(output.name)
             try:
-                with video.open("rb") as source:
-                    shutil.copyfileobj(source, output, length=1024 * 1024)
+                with source.open("rb") as original:
+                    shutil.copyfileobj(original, output, length=1024 * 1024)
                 output.flush()
                 if _sha256(temporary) != digest:
-                    raise ValueError("视频在登记期间发生变化")
+                    raise ValueError("素材在登记期间发生变化")
                 temporary.replace(destination)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -155,10 +162,10 @@ def _store_video(video, digest):
     return destination
 
 
-async def _stage_pack(pack, video, account_id, visibility):
+async def _stage_pack(pack, directory, account_id, visibility, medium=MediaFormat.VIDEO):
     from ..config import settings
     from ..core.db import session_scope
-    from ..publishers.douyin_open_api import validate_content
+    from ..publishers.douyin_open_api import DOUYIN_IMAGE_MAX_BYTES, validate_content
     from ..runtime.account_lease import AccountOperationLease
     from .douyin_pack import source_digest
     from .manager import attach_asset, create_article, get_article
@@ -166,11 +173,23 @@ async def _stage_pack(pack, video, account_id, visibility):
     if pack.topic_id is None:
         raise ValueError("请在生成 Markdown 预览包时指定工作台 --topic-id")
     private_status = {Visibility.PRIVATE: 1, Visibility.FRIENDS: 2, Visibility.PUBLIC: 0}[visibility]
-    extra = {"douyin_private_status": private_status, "douyin_cover_tsp": 0.8}
-    issue = validate_content(PublishContent(title=pack.source.title, body=pack.caption, videos=[str(video)],
-                                            content_type=ContentType.VIDEO, extra=extra))
+    extra = {"douyin_private_status": private_status}
+    carousel = medium == MediaFormat.CAROUSEL
+    if not carousel:
+        extra["douyin_cover_tsp"] = 0.8
+    content_type = ContentType.IMAGE_TEXT if carousel else ContentType.VIDEO
+    manifest = pack.carousel if carousel else [pack.video]
+    digests = [asset.sha256 for asset in manifest]
+    paths = [directory / asset.path for asset in manifest]
+    issue = validate_content(PublishContent(
+        title=pack.source.title, body=pack.caption,
+        images=[str(path) for path in paths] if carousel else [],
+        videos=[] if carousel else [str(path) for path in paths],
+        content_type=content_type, extra=extra, douyin_review_sha256=digests,
+    ))
     if issue:
         raise ValueError(issue)
+    extra["_douyin_pack_order"] = canonical_sha256(digests)
     identity = canonical_sha256(pack.model_dump(mode="json"))
     async with AccountOperationLease(account_id, timeout_seconds=settings.account_operation_lock_timeout_seconds):
         with session_scope() as session:
@@ -184,9 +203,11 @@ async def _stage_pack(pack, video, account_id, visibility):
                 if (original.topic_id != pack.topic_id or original.updated_at.isoformat() != pack.source.version
                         or source_digest(original.title.strip(), original.body) != pack.source.sha256):
                     raise ValueError("原稿版本已变化，请按当前版本重新生成预览包")
-            stored = _store_video(video, pack.video.sha256)
+            max_bytes = DOUYIN_IMAGE_MAX_BYTES if carousel else settings.douyin_open_api_max_video_bytes
+            stored = [_store_media(path, digest, max_bytes) for path, digest in zip(paths, digests, strict=True)]
             existing = session.scalars(select(Article).join(Asset).where(
-                Article.topic_id == pack.topic_id, Asset.local_path == str(stored),
+                Article.topic_id == pack.topic_id, Article.content_type == content_type,
+                Asset.local_path == str(stored[0]),
                 Asset.meta["douyin_pack"].as_string() == identity,
             )).all()
             for article in existing:
@@ -194,14 +215,15 @@ async def _stage_pack(pack, video, account_id, visibility):
                     return article.id, article.status
             draft = create_article(session, ArticleIn(
                 topic_id=pack.topic_id, title=pack.source.title, body=pack.caption,
-                content_type=ContentType.VIDEO, target_platforms=[Platform.DOUYIN],
+                content_type=content_type, target_platforms=[Platform.DOUYIN],
                 target_account_ids=[account_id], extra=extra,
             ))
-            attach_asset(session, draft.id, AssetRef(
-                asset_type=AssetType.VIDEO, local_path=str(stored),
-                meta={"douyin_pack": identity, "video_sha256": pack.video.sha256,
-                      "source_article": pack.source.model_dump(exclude_none=True)},
-            ))
+            for path, digest in zip(stored, digests, strict=True):
+                attach_asset(session, draft.id, AssetRef(
+                    asset_type=AssetType.IMAGE if carousel else AssetType.VIDEO, local_path=str(path),
+                    meta={"douyin_pack": identity, "douyin_pack_sha256": digest,
+                          "source_article": pack.source.model_dump(exclude_none=True)},
+                ))
             return draft.id, draft.status
 
 
@@ -210,11 +232,12 @@ def stage(
     pack: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     account_id: Annotated[int, typer.Option(min=1)],
     visibility: Annotated[Visibility, typer.Option()] = Visibility.PRIVATE,
+    media_format: Annotated[MediaFormat, typer.Option("--format")] = MediaFormat.VIDEO,
 ):
-    """Register the reviewed video as a workbench draft without sending it."""
+    """Register a carousel or video as a new workbench draft."""
     try:
-        manifest, video = _read_pack(pack)
-        draft_id, status = asyncio.run(_stage_pack(manifest, video, account_id, visibility))
+        manifest = _read_pack(pack, media_format)
+        draft_id, status = asyncio.run(_stage_pack(manifest, pack, account_id, visibility, media_format))
     except (LookupError, OSError, ValueError) as exc:
         _fail(exc)
     typer.echo(json.dumps({"article_id": draft_id, "status": status, "visibility": visibility},

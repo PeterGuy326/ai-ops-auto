@@ -95,16 +95,19 @@ from .base import AgentContractRendererUnavailable, PublisherBase
 
 _API_BASE = "https://open.douyin.com"
 _UPLOAD_VIDEO_PATH = "/api/douyin/v1/video/upload_video/"
+_UPLOAD_IMAGE_PATH = "/api/douyin/v1/video/upload_image/"
 _INIT_PART_PATH = "/api/douyin/v1/video/init_video_part_upload/"
 _UPLOAD_PART_PATH = "/api/douyin/v1/video/upload_video_part/"
 _COMPLETE_PART_PATH = "/api/douyin/v1/video/complete_video_part_upload/"
 _CREATE_VIDEO_PATH = "/api/douyin/v1/video/create_video/"
+_CREATE_IMAGE_TEXT_PATH = "/api/douyin/v1/video/create_image_text/"
 _USER_INFO_PATH = "/oauth/userinfo/"
 _REFRESH_TOKEN_PATH = "/oauth/refresh_token/"
 
 _MAX_TEXT_CHARS = 1000
 _ALLOWED_EXTRA_KEYS = ("douyin_cover_tsp", "douyin_private_status", "douyin_download_type")
 _ALLOWED_VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".avi"}
+DOUYIN_IMAGE_MAX_BYTES = 20_000_000
 # What /oauth/refresh_token/ itself needs; open_id comes back from it.
 _REFRESH_FIELDS = ("client_key", "client_secret", "refresh_token")
 # Everything this adapter sends on the wire, as a header / query / form value.
@@ -144,6 +147,7 @@ _REJECTED_ERROR_CODES = frozenset(
     {
         2100005,  # upload: 参数错误; create_video: 标题文字不得多于1000个
         210005,  # create_video: 参数不合法
+        2114001,  # create_image_text: 标题超出限制
         2114005,  # 视频投稿功能已封禁
         2114006,  # 视频时长不能超过15分钟
         2114007,  # 视频发布数量超过每日上限
@@ -183,6 +187,7 @@ _ITEM_ID_RE = re.compile(r"^[A-Za-z0-9@+/=_.\-]{8,512}$")
 # Operator-facing step names for error messages.  API paths are kept out of
 # user-visible text because they carry no meaning to the account operator.
 _UPLOAD_STEP_LABELS = {
+    _UPLOAD_IMAGE_PATH: "图片上传",
     _UPLOAD_VIDEO_PATH: "整体上传",
     _INIT_PART_PATH: "分片初始化",
     _UPLOAD_PART_PATH: "分片上传",
@@ -338,10 +343,19 @@ def _is_strict_int_in(value: Any, allowed: tuple[int, ...]) -> bool:
 def validate_content(content: PublishContent) -> str | None:
     """Return an error string, or ``None`` when the content is publishable."""
 
-    if content.content_type != ContentType.VIDEO or len(content.videos) != 1:
-        return "抖音 API 当前要求恰好一个本地视频文件"
-    if content.images:
-        return "抖音视频发布不支持图片资产"
+    carousel = content.content_type == ContentType.IMAGE_TEXT and content.douyin_review_sha256 is not None
+    if carousel:
+        if content.videos or not 1 <= len(content.images) <= 30:
+            return "抖音图文需要 1 至 30 张图片"
+        if len(content.images) != len(content.douyin_review_sha256):
+            return "抖音图文与待审预览包的图片数量不符"
+    else:
+        if content.content_type != ContentType.VIDEO or len(content.videos) != 1:
+            return "抖音 API 当前要求恰好一个本地视频文件"
+        if content.images:
+            return "抖音视频发布不支持图片资产"
+        if content.douyin_review_sha256 is not None and len(content.douyin_review_sha256) != 1:
+            return "抖音视频与待审预览包的文件数量不符"
     if not content.title.strip():
         return "抖音标题不能为空"
     if "\x00" in content.title or "\x00" in content.body:
@@ -362,6 +376,8 @@ def validate_content(content: PublishContent) -> str | None:
     # A finite number only: NaN passes every ``< 0`` style comparison yet is
     # rejected by the JSON encoder - after the upload has already happened.
     cover_tsp = extra.get("douyin_cover_tsp")
+    if carousel and cover_tsp is not None:
+        return "抖音图文以首张图为封面"
     if cover_tsp is not None and (
         isinstance(cover_tsp, bool)
         or not isinstance(cover_tsp, (int, float))
@@ -378,15 +394,18 @@ def validate_content(content: PublishContent) -> str | None:
     return None
 
 
+def _extract_media_id(data: dict | None, medium: str) -> str | None:
+    body = data.get("data") if isinstance(data, dict) else None
+    media = body.get(medium) if isinstance(body, dict) else None
+    media_id = media.get(f"{medium}_id") if isinstance(media, dict) else None
+    if isinstance(media_id, str) and _VIDEO_ID_RE.fullmatch(media_id):
+        return media_id
+    return None
+
+
 def extract_video_id(data: dict | None) -> str | None:
     """Pull the encrypted ``video_id`` out of an upload response."""
-
-    body = data.get("data") if isinstance(data, dict) else None
-    video = body.get("video") if isinstance(body, dict) else None
-    video_id = video.get("video_id") if isinstance(video, dict) else None
-    if isinstance(video_id, str) and _VIDEO_ID_RE.fullmatch(video_id):
-        return video_id
-    return None
+    return _extract_media_id(data, "video")
 
 
 def extract_item(data: dict | None) -> tuple[str | None, str | None]:
@@ -752,11 +771,11 @@ class DouyinOpenApiPublisher(PublisherBase):
             with video.open("rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
                 readable = handle.read(1)
-                if content.douyin_review_video_sha256 is not None:
+                if content.douyin_review_sha256 is not None:
                     if size > settings.douyin_open_api_max_video_bytes:
                         return None, None, "抖音视频超过配置大小上限"
                     handle.seek(0)
-                    if hashlib.file_digest(handle, "sha256").hexdigest() != content.douyin_review_video_sha256:
+                    if hashlib.file_digest(handle, "sha256").hexdigest() != content.douyin_review_sha256[0]:
                         return None, None, "抖音视频已偏离待审预览包，请重新生成并审核"
         except (OSError, ValueError):
             return None, None, "抖音视频不存在或不可读"
@@ -805,9 +824,11 @@ class DouyinOpenApiPublisher(PublisherBase):
         """Build the safe-failure result for an upload step."""
 
         label = _UPLOAD_STEP_LABELS.get(path, path)
+        image = path == _UPLOAD_IMAGE_PATH
+        medium = "图片" if image else "视频"
         raw: dict[str, object] = {
             "adapter": "douyin-open-api",
-            "action": "video-upload",
+            "action": "image-upload" if image else "video-upload",
             "stage": "upload",
             # No public write has started at this point.
             "write_started": False,
@@ -815,16 +836,16 @@ class DouyinOpenApiPublisher(PublisherBase):
         }
         if data is None:
             if reached:
-                error = f"抖音视频上传未确认（{label}）：请求超时或返回无法解析；未产生作品，可重试"
+                error = f"抖音{medium}上传未确认（{label}）：请求超时或返回无法解析；未产生作品，可重试"
             else:
-                error = f"抖音视频上传未发出（{label}）：无法连接开放平台"
+                error = f"抖音{medium}上传未发出（{label}）：无法连接开放平台"
         else:
             kind, code = classify_response(data)
             raw.update(safe_error_detail(kind, code))
             if state == "credential":
                 error = f"抖音 access_token 无效或已过期（{label}，error_code {code}）；请先刷新登录"
             else:
-                error = f"抖音视频上传被拒绝（{label}，error_code {code}）"
+                error = f"抖音{medium}上传被拒绝（{label}，error_code {code}）"
         return PublishResult(
             success=False,
             effect_applied=False,
@@ -967,6 +988,9 @@ class DouyinOpenApiPublisher(PublisherBase):
             )
         open_id = credential["open_id"]
 
+        if content.content_type == ContentType.IMAGE_TEXT:
+            return await self._publish_carousel(content, credential["access_token"], open_id)
+
         video, video_bytes, video_error = self._validate_video(content)
         if video is None:
             assert video_error is not None
@@ -1011,8 +1035,50 @@ class DouyinOpenApiPublisher(PublisherBase):
             "stage": "create_video",
             "video_bytes": video_bytes,
         }
+        return await self._create_item(_CREATE_VIDEO_PATH, token, open_id, content, timeout, body, raw)
+
+    async def _publish_carousel(self, content: PublishContent, token: str, open_id: str) -> PublishResult:
+        root = settings.douyin_open_api_asset_root.expanduser().resolve()
+        paths = []
+        try:
+            for filename, digest in zip(content.images, content.douyin_review_sha256, strict=True):
+                source = Path(filename).expanduser()
+                image = source.resolve(strict=True)
+                if (source.is_symlink() or not image.is_relative_to(root) or image.suffix.lower() != ".png"
+                        or not image.is_file() or not 0 < image.stat().st_size <= DOUYIN_IMAGE_MAX_BYTES):
+                    raise ValueError
+                with image.open("rb") as handle:
+                    if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+                        raise ValueError
+                paths.append(image)
+        except (OSError, RuntimeError, ValueError):
+            return PublishResult(success=False, retryable=False,
+                                 error="抖音图文与待审预览包的图片摘要或文件规格不符")
+        timeout = float(settings.douyin_open_api_timeout_seconds)
+        identifiers = []
+        for image in paths:
+            with image.open("rb") as handle:
+                data, reached = await self._post_for_json(
+                    _UPLOAD_IMAGE_PATH, token=token, timeout=timeout, params={"open_id": open_id},
+                    files={"image": (image.name, handle, "image/png")},
+                )
+            identifier = _extract_media_id(data, "image") if classify_response(data)[0] == "ok" else None
+            if not identifier:
+                state, retryable = self._upload_outcome(data, reached)
+                return self._upload_failure(_UPLOAD_IMAGE_PATH, state, retryable, data, reached)
+            identifiers.append(identifier)
+        body = {"image_list": identifiers, "text": build_publish_text(content)}
+        for key in ("private_status", "download_type"):
+            value = content.extra.get(f"douyin_{key}")
+            if value is not None:
+                body[key] = value
+        raw = {"adapter": "douyin-open-api", "action": "image-text-create",
+               "stage": "create_image_text", "image_count": len(identifiers)}
+        return await self._create_item(_CREATE_IMAGE_TEXT_PATH, token, open_id, content, timeout, body, raw)
+
+    async def _create_item(self, path, token, open_id, content, timeout, body, raw) -> PublishResult:
         data, reached = await self._post_for_json(
-            _CREATE_VIDEO_PATH,
+            path,
             token=token,
             timeout=timeout,
             params={"open_id": open_id},

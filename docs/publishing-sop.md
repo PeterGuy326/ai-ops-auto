@@ -660,18 +660,21 @@ python scripts/browser_canary.py bilibili --pack "..." \
    ```
 
 2. 用 `preview.jpg` 核对卡片顺序，用 `caption.txt` 核对发布文案，打开 `video.mp4` 查看读速、
-   字幕、边距和证据图。图文投稿时，按序选择 `carousel/` 的竖屏 PNG，由账号负责人在抖音创作者入口预览和投稿。
-   第一张为封面。编辑原稿后重新生成预览包，保留原稿、配图和对应视频的版本关系。
-3. 如需自动执行视频投稿，在同一工作台环境用以下命令把视频包登记为一个指定账号的待审稿件。
-   重复登记同一包、同一账号和同一可见范围时复用已有记录。默认仅自己可见，公开稿使用 `--visibility public`。
-   登记只创建待审稿。获得稿件及目标账号的人工批准后，通过现有发布计划分发。
+   字幕、边距和证据图。手动图文投稿可依序选用 `carousel/` 的竖屏 PNG。第一张为封面。
+   编辑原稿后重新生成预览包，保留原稿、配图和对应视频的版本关系。
+3. 在同一工作台环境，按所需体裁把预览包登记为指定账号的待审稿。
+   重复登记同一包、同一体裁、同一账号和同一可见范围时复用已有记录。
+   默认仅自己可见，公开稿使用 `--visibility public`。图文和视频分别审稿与分发。
 
    ```bash
-   ai-ops douyin stage --pack ./data/review/douyin-123-v1 --account-id 7
+   ai-ops douyin stage --pack ./data/review/douyin-123-v1 --account-id 7 --format carousel
+   ai-ops douyin stage --pack ./data/review/douyin-123-v1 --account-id 7 --format video
    ```
 
-4. 此类视频稿只走已启用的官方抖音 API，需要账号已获 `video.create.bind`。工作台在上传前核对视频摘要。
-   API 停用、文件改动、权限缺失或提交状态未知时，发布任务保留相应证据供人工核对。受理、审核和公开按上文归档。
+4. 此类稿件通过已启用的抖音官方 API 投稿，需要获批应用及账号授权 `video.create.bind`。上传前核对素材摘要与顺序。
+   图文按卡片顺序逐张上传，收齐图片 ID 后创建一次作品。图文与视频都以 `item_id` 证明受理。
+   提交状态未知时先到创作者中心核实。受理、审核和公开按上文归档。
+   [官方图片上传](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-image-text/image-upload) · [官方创建图文](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-image-text/create-image-text/)
 
 仓库里的 TikTok 国际版使用 `video.upload` 向收件箱交付草稿，`publish_id` 用于查询传输进度，由创作者在 TikTok 完成投稿。
 [TikTok 上传说明](https://developers.tiktok.com/docs/en/content-posting-api-reference-upload-video) [TikTok 传输状态](https://developers.tiktok.com/docs/en/content-posting-api-reference-get-video-status)

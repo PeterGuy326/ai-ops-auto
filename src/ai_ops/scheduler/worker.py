@@ -1587,7 +1587,7 @@ async def _try_publishers(
     """按优先级尝试该平台所有 Publisher，第一个成功即返回。"""
     active_registry = registry if registry is not None else default_registry
     publishers = active_registry.resolve(platform)
-    if content.douyin_review_video_sha256 is not None:
+    if content.douyin_review_sha256 is not None:
         publishers = [p for p in publishers if platform == Platform.DOUYIN
                       and p.kind == PublisherKind.DOUYIN_OPEN_API]
         if len(publishers) != 1:
@@ -1706,7 +1706,8 @@ async def _try_publishers(
             return result
         if (
             platform == Platform.DOUYIN and publisher_kind == PublisherKind.DOUYIN_OPEN_API.value
-            and raw_response.get("stage") == "create_video" and raw_response.get("outcome") == "rejected"
+            and raw_response.get("stage") in {"create_video", "create_image_text"}
+            and raw_response.get("outcome") == "rejected"
         ):
             # Respect a platform refusal of this submission across all routes.
             return result
@@ -1743,22 +1744,25 @@ def _escalate_health_on_failure(session, account_id: int) -> None:
 
 
 def _build_content(article: Article) -> PublishContent:
-    images = [a.local_path for a in article.assets if a.asset_type == "image"]
+    image_assets = [a for a in article.assets if a.asset_type == "image"]
     video_assets = [a for a in article.assets if a.asset_type == "video"]
-    douyin_review_video_sha256 = next(
-        ((asset.meta or {}).get("video_sha256", "") for asset in video_assets
-         if (asset.meta or {}).get("douyin_pack")), None
-    )
+    media = image_assets + video_assets
+    extra = article.extra or {}
+    review_digests = None
+    if "_douyin_pack_order" in extra:
+        review_digests = [(asset.meta or {}).get("douyin_pack_sha256", "") for asset in media]
+        if canonical_sha256(review_digests) != extra["_douyin_pack_order"]:
+            review_digests = []
     return PublishContent(
         title=article.title,
         body=article.body,
         content_type=article.content_type,
-        images=images,
+        images=[a.local_path for a in image_assets],
         videos=[a.local_path for a in video_assets],
-        douyin_review_video_sha256=douyin_review_video_sha256,
-        tags=article.extra.get("tags", []) if article.extra else [],
+        douyin_review_sha256=review_digests,
+        tags=extra.get("tags", []),
         # Local editorial provenance belongs to the library, not a platform API payload.
-        extra={k: v for k, v in (article.extra or {}).items() if k != "_tech_news"},
+        extra={k: v for k, v in extra.items() if k not in {"_tech_news", "_douyin_pack_order"}},
     )
 
 

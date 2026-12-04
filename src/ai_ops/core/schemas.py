@@ -271,7 +271,7 @@ class PublishContent(BaseModel):
     # 被序列化进平台正文、CLI metadata 或 API 响应。
     job_id: Optional[int] = Field(default=None, exclude=True, repr=False)
     operation_id: Optional[str] = Field(default=None, exclude=True, repr=False)
-    douyin_review_video_sha256: Optional[str] = Field(default=None, exclude=True, repr=False)
+    douyin_review_sha256: Optional[list[str]] = Field(default=None, exclude=True, repr=False)
 
 
 class PublishResult(BaseModel):
