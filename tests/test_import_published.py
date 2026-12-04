@@ -130,3 +130,30 @@ def test_imported_history_matches_dedup_query_shape(session, account):
         .all()
     )
     assert any("历史文案" in (b or "") for (b,) in rows)
+
+
+def test_wechat_history_is_idempotent_and_keeps_draft_distinct(session):
+    account = Account(platform=Platform.WECHAT_MP, nickname="公众号测试号", profile={})
+    session.add(account)
+    session.flush()
+    draft = Article(topic_id=dist._get_or_create_backfill_topic(session), title="待发表",
+                    content_type=ContentType.LONG_ARTICLE, status=ArticleStatus.DRAFT)
+    session.add(draft)
+    session.flush()
+    draft_job = PublishJob(article_id=draft.id, account_id=account.id, platform=account.platform,
+                           status=JobStatus.FAILED, platform_post_id="23", raw_response={"stage": "draft_only"})
+    session.add(draft_job)
+    session.flush()
+    with pytest.raises(ValueError, match="公开文章"):
+        dist.import_published_post(session, account.id, title="草稿", platform_post_id="23",
+                                   platform_url="https://mp.weixin.qq.com/cgi-bin/appmsg?token=secret")
+    first = dist.import_published_post(session, account.id, title="已发表",
+                                      platform_url="http://mp.weixin.qq.com/s/one?token=private#wechat_redirect",
+                                      body="ticket=do-not-store", extra={"cookie": "do-not-store"})
+    same = dist.import_published_post(session, account.id, title="已发表", platform_post_id="23",
+                                     platform_url="https://mp.weixin.qq.com/s/one?scene=1")
+    assert first.id == same.id and first.platform_url == "https://mp.weixin.qq.com/s/one"
+    assert first.platform_post_id == "23" and first.raw_response["stage"] == "published_history"
+    assert "do-not-store" not in first.article.body and "cookie" not in first.article.extra
+    assert manager.receipt_visibility(draft_job) == "draft"
+    assert [record.id for record in dist.list_account_jobs(session, account.id)] == [first.id, draft_job.id]

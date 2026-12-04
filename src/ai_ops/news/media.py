@@ -46,36 +46,23 @@ async def capture(story: Story, directory: Path, case_url: str | None) -> dict:
             evidence = story.excerpt
         if len(evidence) < 120:
             raise ValueError("原文和 RSS 可核对的正文过短")
-        # Crop to the article itself, never the site's chrome (global nav, cookie bars).
-        # Best case: the headline's own <header> block (title + standfirst + hero picture).
-        # Otherwise scroll the headline to the top and take the viewport below it.
+        # A short headline block keeps the title with its context. Use the
+        # title itself as the fallback so fixed global navigation stays out.
         shot = directory / "source.png"
-        block = None
+        block = head
         for ancestor in ("header", "article"):
             candidate = head.locator(f"xpath=ancestor::{ancestor}[1]")
-            # A block taller than ~2 viewports is the whole page body, not a title block.
             if await candidate.count() and await candidate.first.evaluate(
-                "el => el.getBoundingClientRect().height <= window.innerHeight * 2"
+                """el => el.getBoundingClientRect().height <= window.innerHeight * 2
+                          && !el.querySelector('nav, [role=navigation]')"""
             ):
                 block = candidate.first
                 break
+        hide_navigation = "nav, [role=navigation] { visibility: hidden !important }"
         try:
-            if block is not None:
-                await block.scroll_into_view_if_needed(timeout=3000)
-                await page.wait_for_timeout(400)
-                await block.screenshot(path=shot, timeout=20000, animations="disabled")
-            else:
-                await head.evaluate("""el => window.scrollBy({
-                    top: el.getBoundingClientRect().top - 16, behavior: 'instant'
-                })""")
-                await page.wait_for_timeout(400)
-                await page.screenshot(path=shot, timeout=20000, animations="disabled")
+            await block.screenshot(path=shot, timeout=20000, animations="disabled", style=hide_navigation)
         except BrowserError:
-            await head.evaluate("""el => window.scrollBy({
-                top: el.getBoundingClientRect().top - 16, behavior: 'instant'
-            })""")
-            await page.wait_for_timeout(400)
-            await page.screenshot(path=shot, timeout=20000, animations="disabled")
+            await head.screenshot(path=shot, timeout=20000, animations="disabled", style=hide_navigation)
         result = {
             "title": heading,
             "url": page.url,

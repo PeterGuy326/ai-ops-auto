@@ -10,6 +10,10 @@ once release automation is established.
 
 ### Added
 
+- WeChat draft packages preserve source images and source captions. The draft uploader verifies
+  each material and reads the saved draft back. Public WeChat receipts and historical imports
+  keep only public article identifiers and links.
+
 - The technology news desk can add public HTTPS RSS and Atom feeds and pause or resume them
   from the browser. The desk and CLI share subscription state and collected stories.
 - Creator projects now own their subscriptions, editorial decisions and team bindings.

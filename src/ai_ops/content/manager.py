@@ -228,7 +228,7 @@ def receipt_visibility(job: PublishJob) -> str:
         or (raw.get("stage") == "create_video" and raw.get("outcome") == "rejected")
     ):
         return "rejected"
-    if raw.get("stage") == "draft_only":
+    if raw.get("stage") in {"draft_only", "draft_readback_failed"}:
         return "draft"
     if raw.get("stage") in {"in_review", "pending_review"}:
         return "in_review"
@@ -244,7 +244,7 @@ def _to_article_out(a: Article) -> ArticleOut:
         visibility = receipt_visibility(job)
         raw = job.raw_response or {}
         if (not job.superseded_by_job_id and (job.observations or raw.get("outcome_uncertain") or
-                job.publisher_kind == "wechat_mp_api" and raw.get("outcome") or
+                job.platform == "wechat_mp" and (raw.get("outcome") or raw.get("stage") == "draft_readback_failed") or
                 job.platform in {"zhihu", "toutiao"} and job.status == "success") and visibility not in states):
             states.append(visibility)
         url = job.platform_url

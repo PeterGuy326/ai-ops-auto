@@ -40,9 +40,14 @@ def _patch_run(monkeypatch, whoami=True, publish=None):
     async def fake(args, timeout=120.0):
         calls.append(args[0])
         if args[0] == "whoami":
-            return (0, json.dumps({"loggedIn": whoami}), "")
+            return (0, json.dumps({"loggedIn": whoami, "name": "测试账号"}), "")
         if args[0] == "publish":
-            return publish if publish is not None else (0, json.dumps({"success": True, "media_id": 100000104}), "")
+            return publish if publish is not None else (0, json.dumps({
+                "stage": "draft_verified", "media_id": 100000104, "images_uploaded": 0,
+                "assets_expected": 0, "images_expected": 0, "images_read_back": 0,
+                "title_match": True, "digest_match": True, "body_match": True,
+                "image_match": True, "cover_match": True,
+            }), "")
         if args[0] == "stats":
             return (0, json.dumps({"fans": 100, "read_uv": 31}), "")
         return (1, "", "unknown")
@@ -54,7 +59,7 @@ def _patch_run(monkeypatch, whoami=True, publish=None):
 @pytest.mark.asyncio
 async def test_draft_confirmed_not_public(tmp_path, monkeypatch):
     _patch_run(monkeypatch)
-    res = await ew.EaselWechatPublisher().publish(1, {}, _content(tmp_path))
+    res = await ew.EaselWechatPublisher().publish(1, {"easel_account_name": "测试账号"}, _content(tmp_path))
     assert res.success is False
     assert res.effect_applied is True
     assert res.retryable is False
@@ -65,7 +70,7 @@ async def test_draft_confirmed_not_public(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_not_logged_in_no_write(tmp_path, monkeypatch):
     calls = _patch_run(monkeypatch, whoami=False)
-    res = await ew.EaselWechatPublisher().publish(1, {}, _content(tmp_path))
+    res = await ew.EaselWechatPublisher().publish(1, {"easel_account_name": "测试账号"}, _content(tmp_path))
     assert res.success is False and res.effect_applied is False
     assert res.retryable is False and res.outcome_uncertain is False
     assert "publish" not in calls  # 预检拦截，未触发写
@@ -74,14 +79,14 @@ async def test_not_logged_in_no_write(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_write_started_unknown(tmp_path, monkeypatch):
     _patch_run(monkeypatch, publish=(1, "", "boom"))
-    res = await ew.EaselWechatPublisher().publish(1, {}, _content(tmp_path))
+    res = await ew.EaselWechatPublisher().publish(1, {"easel_account_name": "测试账号"}, _content(tmp_path))
     assert res.outcome_uncertain is True and res.retryable is False
 
 
 @pytest.mark.asyncio
 async def test_missing_cover_deterministic(tmp_path, monkeypatch):
     _patch_run(monkeypatch)
-    res = await ew.EaselWechatPublisher().publish(1, {}, _content(tmp_path, images=[]))
+    res = await ew.EaselWechatPublisher().publish(1, {"easel_account_name": "测试账号"}, _content(tmp_path, images=[]))
     assert res.success is False and res.retryable is False and res.effect_applied is False
 
 
@@ -103,7 +108,7 @@ def test_renderer_projection_path_free(tmp_path):
     d1 = pub.agent_contract_digest_material(_content(tmp_path))
     d2 = pub.agent_contract_digest_material(_content(tmp_path))
     assert d1 == d2
-    assert pub.agent_contract_renderer_descriptor.adapter_version == ew.EASEL_UPSTREAM_COMMIT
+    assert pub.agent_contract_renderer_descriptor.adapter_version == ew.EASEL_UPSTREAM_COMMIT + "+verified-draft-1"
 
 
 def test_readback_compare_fence_and_meta():

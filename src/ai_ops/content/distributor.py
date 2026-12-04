@@ -230,8 +230,42 @@ def import_published_post(
     ):
         raise ValueError("请先在抖音创作者中心确认作品已公开，再填写作品 ID 或公开链接")
 
+    wechat = acc.platform == Platform.WECHAT_MP
+    if wechat:
+        from ..publishers.wechat_evidence import public_article_url, receipt_id, redact_credentials
+
+        platform_url = public_article_url(platform_url)
+        if not platform_url:
+            raise ValueError("公众号已发表回填需要一条公开文章链接")
+        if platform_post_id is not None and not receipt_id(platform_post_id):
+            raise ValueError("公众号公开文章 ID 无效")
+        platform_post_id = receipt_id(platform_post_id)
+        title, body = redact_credentials(title), redact_credentials(body)
+        extra = None
+        # Use an account row write lock in both SQLite and PostgreSQL. Keep the
+        # canonical lookup and insert in the request's enclosing transaction.
+        session.execute(update(Account).where(Account.id == account_id).values(id=Account.id))
+        from .manager import receipt_visibility
+
+        rows = session.scalars(select(PublishJob).where(
+            PublishJob.account_id == account_id, PublishJob.status == JobStatus.SUCCESS,
+            PublishJob.platform_url.is_not(None),
+        ).order_by(PublishJob.id)).all()
+        for existing in rows:
+            existing_url = public_article_url(existing.platform_url)
+            if not existing_url or receipt_visibility(existing) not in {"public", "submitted"}:
+                continue
+            if existing_url == platform_url or (platform_post_id and existing.platform_post_id == platform_post_id):
+                if existing.platform_url != existing_url:
+                    existing.platform_url = existing_url
+                if not existing.platform_post_id and platform_post_id:
+                    existing.platform_post_id = platform_post_id
+                if not existing.finished_at and published_at:
+                    existing.finished_at = published_at
+                return existing
+
     # 幂等去重：按 (account_id, platform_post_id|platform_url)
-    if platform_post_id or platform_url:
+    if not wechat and (platform_post_id or platform_url):
         existing = session.execute(
             select(PublishJob).where(
                 PublishJob.account_id == account_id,
@@ -265,7 +299,7 @@ def import_published_post(
         platform_url=platform_url,
         platform_post_id=platform_post_id,
         finished_at=published_at,
-        raw_response={"backfill": True},
+        raw_response={"backfill": True, **({"stage": "published_history"} if wechat else {})},
     )
     session.add(job)
     session.flush()

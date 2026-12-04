@@ -2,8 +2,7 @@
 
 读回通道（2026-11-18 实测，evidence-card-001）：
   * 草稿箱服务端内嵌 ``window.wx.cgiData`` → 标题/摘要（逐字）。
-  * 编辑器须全程 UI 导航进 ``appmsg_edit``（直拼 URL/旧 token 报「请重新登录」，
-    token 每会话刷新须重取）；正文在 ``#ueditor_0 .ProseMirror``（UEditor 内联）。
+  * 编辑器使用当前会话重新取得的 token，载入后校验服务端返回的草稿 ID 和文章数。
   * 预览临时链接触发微信环境验证页，**不可**做读回通道；GET 接口被 CSRF 拦。
 
 比对纪律：剔除源文件 META 编辑备注（HTML 注释）；代码围栏内不做 markdown 剥离
@@ -92,76 +91,45 @@ def compare_article(
     }
 
 
-# ---------------- 浏览器提取（fail-closed，须真实会话）----------------
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
-
-
-TITLE_SELECTOR = "#title"
-DIGEST_SELECTOR = "textarea[name=digest]"
-BODY_SELECTOR = "#ueditor_0 .ProseMirror"
-
-
 async def readback_draft(profile_dir: str, draft_id: str) -> dict | None:
-    """UI 导航读回草稿标题/摘要/正文（fail-closed）。复用 Easel 持久化会话。
-
-    导航路径（Phase 1 实测）：首页→「草稿箱」链接→点 tooltip「编辑」→编辑器在新标签页→
-    正文 ``#ueditor_0 .ProseMirror``。不直拼编辑器 URL（token 每会话刷新须重取）。
-    """
+    """Read one saved draft from its explicitly selected Easel profile."""
     import asyncio
 
-    return await asyncio.to_thread(_readback_sync, draft_id)
+    return await asyncio.to_thread(_readback_sync, Path(profile_dir), draft_id)
 
 
-def _readback_sync(draft_id: str) -> dict | None:
+def _readback_sync(profile: Path, draft_id: str) -> dict | None:
+    import sys
+
+    from playwright.sync_api import sync_playwright
+
+    from .easel_draft import read_editor
+    from .easel_wechat import easel_script_path
+    from .wechat_evidence import BodyImages, VisibleText
+
+    if not draft_id.isascii() or not draft_id.isdigit() or not profile.is_dir():
+        return None
+    sys.path.insert(0, str(easel_script_path().parent))
+    import weixin_mp_stats as easel
+
+    if profile.name != easel.PROFILE_NAME:
+        return None
     try:
-        import sys
-
-        from playwright.sync_api import sync_playwright
-
-        sys.path.insert(0, str(_repo_root() / "vendor/easel/skills/shared/scripts"))
-        import weixin_mp_stats as w
-
         with sync_playwright() as p:
-            ctx = w._launch(p, False, None, None)
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(w.MP_HOME, wait_until="commit", timeout=60000)
-            page.wait_for_timeout(5000)
-            href = page.eval_on_selector_all(
-                "a[href]",
-                "els => { const a = els.find(e => (e.innerText||'').includes('草稿箱')); return a ? a.href : ''; }",
-            )
-            if not href:
-                return None
-            page.goto(href, wait_until="commit", timeout=60000)
-            page.wait_for_timeout(9000)
-            clicked = page.evaluate(
-                """() => {
-                    const tips=[...document.querySelectorAll('.weui-desktop-card__action .weui-desktop-tooltip')];
-                    const t=tips.find(e=>(e.textContent||'').trim()==='编辑'); if(!t) return false;
-                    const wrp=t.closest('.weui-desktop-tooltip__wrp')||t.parentElement;
-                    (wrp.querySelector('a')||wrp).click(); return true; }"""
-            )
-            if not clicked:
-                return None
-            page.wait_for_timeout(3000)
-            ed = ctx.pages[-1]
+            ctx = easel._launch(p, False, str(profile.parent), None)
             try:
-                ed.wait_for_load_state("domcontentloaded", timeout=30000)
-            except Exception:
-                pass
-            ed.wait_for_timeout(12000)
-            ce = ed.query_selector(BODY_SELECTOR) or ed.query_selector("[contenteditable='true']")
-            body = ce.inner_text() if ce else ""
-            ti = ed.query_selector(TITLE_SELECTOR)
-            di = ed.query_selector(DIGEST_SELECTOR)
-            result = {
-                "title": ti.input_value() if ti else "",
-                "digest": di.input_value() if di else "",
-                "body": body,
-                "draft_id": draft_id,
-            }
-            ctx.close()
-            return result
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.goto(easel.MP_HOME, wait_until="domcontentloaded", timeout=30000)
+                token = easel._extract_token(page.url)
+                if not token:
+                    return None
+                saved = read_editor(page, token, draft_id)
+                if not isinstance(saved.get("html"), str):
+                    return None
+                return {"title": saved.get("title") or "", "digest": saved.get("digest") or "",
+                        "body": " ".join(VisibleText(saved["html"]).parts), "draft_id": draft_id,
+                        "image_count": len(BodyImages(saved["html"]).tags)}
+            finally:
+                ctx.close()
     except Exception:
         return None

@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from ..core.models import (
     PublishJob,
 )
 from ..content.manager import receipt_visibility
+from ..publishers.wechat_evidence import public_article_url, receipt_id, redact_credentials
 from ..agent_contract.digest import canonical_sha256
 from ..news.project_news import add_manual
 from ..scheduler.metrics import DEFAULT_INTERVALS_SECONDS
@@ -94,6 +95,31 @@ def save_dashboard_counts(job_id: int, data: DashboardCounts, db: DB):
 @router.post("/jobs/{job_id}/observations")
 def add_observation(job_id: int, data: Observation, db: DB):
     job = job_or_404(db, job_id)
+    if job.platform == "wechat_mp":
+        evidence = redact_credentials(data.evidence)
+        url = public_article_url(data.url)
+        if data.url and not url:
+            raise HTTPException(422, "公众号证据需要公开文章链接")
+        if data.visibility == "public" and not url:
+            raise HTTPException(422, "确认公众号已发表需要公开文章链接")
+        post_id = receipt_id(data.post_id)
+        if data.post_id and not post_id:
+            raise HTTPException(422, "公众号文章 ID 无效")
+        # Keep the original draft receipt intact. A separately confirmed public
+        # observation can have a different ID and is deduplicated under the job lock.
+        db.execute(update(PublishJob).where(PublishJob.id == job_id).values(id=PublishJob.id))
+        existing = db.scalar(select(PublicationObservation).where(
+            PublicationObservation.job_id == job_id, PublicationObservation.visibility == data.visibility,
+            PublicationObservation.url == url, PublicationObservation.post_id == post_id,
+            PublicationObservation.evidence == evidence,
+        ).order_by(PublicationObservation.id.desc()))
+        if existing:
+            return {"id": existing.id}
+        note = PublicationObservation(job_id=job_id, visibility=data.visibility, url=url,
+                                      post_id=post_id, evidence=evidence)
+        db.add(note)
+        db.flush()
+        return {"id": note.id}
     if data.url:
         try:
             url = urlsplit(data.url)
@@ -149,6 +175,10 @@ def evidence(job_id: int, db: DB):
         "post_id": job.platform_post_id,
         "url": job.platform_url,
         "receipt_stage": report.get("stage"),
+        **({"draft_verification": {key: report[key] for key in (
+            "assets_expected", "images_expected", "images_uploaded", "images_read_back", "cover_match",
+            "title_match", "digest_match", "body_match", "image_match",
+        ) if key in report}} if job.platform == "wechat_mp" else {}),
         "error": job.error,
         "started_at": job.started_at,
         "finished_at": job.finished_at,

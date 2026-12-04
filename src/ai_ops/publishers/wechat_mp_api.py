@@ -32,14 +32,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from html import escape
-from html.parser import HTMLParser
 from io import BytesIO
 import json
 from importlib.metadata import version
 import mimetypes
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -49,6 +46,8 @@ from ..core.schemas import PublishContent, PublishResult
 from ..observability.structured_logging import cap_httpx_logger
 from ..agent_contract.digest import canonical_sha256
 from ..agent_contract.schemas import MAX_STAGE_ASSETS
+from .wechat_evidence import BodyImages as _BodyImages
+from .wechat_evidence import cdn_image, compare_body, public_article_url, receipt_id, square_cover
 from .base import AgentContractAssetRule, AgentContractRendererDescriptor, PublisherBase
 
 
@@ -58,6 +57,7 @@ _ADD_MATERIAL_PATH = "/cgi-bin/material/add_material"
 _UPLOAD_INLINE_PATH = "/cgi-bin/media/uploadimg"
 _INLINE_BYTES_LIMIT = 1024 * 1024
 _DRAFT_ADD_PATH = "/cgi-bin/draft/add"
+_DRAFT_GET_PATH = "/cgi-bin/draft/get"
 _FREEPUBLISH_SUBMIT_PATH = "/cgi-bin/freepublish/submit"
 _FREEPUBLISH_GET_PATH = "/cgi-bin/freepublish/get"
 
@@ -79,55 +79,6 @@ def _render_body_html(body: str) -> str:
     import markdown
 
     return markdown.markdown(body, extensions=["fenced_code", "tables", "nl2br"])
-
-
-class _BodyImages(HTMLParser):
-    """Collect real image tags and replace only their source in the delivery copy."""
-
-    def __init__(self, html: str):
-        super().__init__()
-        self.html = html
-        self.line_offsets = [0]
-        self.line_offsets.extend(i + 1 for i, ch in enumerate(html) if ch == "\n")
-        self.tags = []
-        self.wiki_image = False
-        self.in_code = False
-        self.feed(html)
-        self.close()
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "code":
-            self.in_code = True
-        if tag == "img":
-            line, col = self.getpos()
-            begin = self.line_offsets[line - 1] + col
-            self.tags.append((begin, begin + len(self.get_starttag_text()), dict(attrs)))
-
-    def handle_endtag(self, tag):
-        if tag == "code":
-            self.in_code = False
-
-    def handle_data(self, data):
-        if not self.in_code and "![[" in data:
-            self.wiki_image = True
-
-    def local_sources(self):
-        sources = (attrs.get("src") or "" for _, _, attrs in self.tags)
-        return list(dict.fromkeys(src for src in sources if not src.startswith(("https://", "http://"))))
-
-    def with_uploaded_images(self, urls):
-        pieces = []
-        cursor = 0
-        for start, end, attrs in self.tags:
-            src = attrs.get("src")
-            if src not in urls:
-                continue
-            attributes = {**attrs, "src": urls[src]}
-            tag = " ".join(f'{key}="{escape(value or "", quote=True)}"' for key, value in attributes.items())
-            pieces.extend((self.html[cursor:start], f"<img {tag} />"))
-            cursor = end
-        pieces.append(self.html[cursor:])
-        return "".join(pieces)
 
 
 def _inline_file(path: Path) -> tuple[str, bytes, str]:
@@ -164,7 +115,7 @@ class WechatMpApiPublisher(PublisherBase):
     )
 
     inline_renderer = replace(
-        public_renderer, adapter_version="2",
+        public_renderer, adapter_version="3",
         asset_rules=(AgentContractAssetRule(AssetType.IMAGE, 1, MAX_STAGE_ASSETS),),
     )
 
@@ -173,8 +124,11 @@ class WechatMpApiPublisher(PublisherBase):
         images = _BodyImages(_render_body_html(content.body))
         refs = content.approved_image_refs if content.exact_approval else []
         sources = set(images.local_sources())
-        if images.wiki_image or sources.difference(refs):
+        if images.unsupported or images.wiki_image or sources.difference(refs):
             return "正文含未导入的本地附件，请将配图和 Markdown 一起导入"
+        if sources and any(attrs.get("src") not in sources and not cdn_image(attrs.get("src"))
+                           for _, _, attrs in images.tags):
+            return "请将所有正文配图一并导入"
         if refs and (len(refs) != len(content.images) or set(refs[1:]).difference(sources)):
             return "请在正文引用已导入的配图，第一张图片可单独用作封面"
         return None
@@ -221,7 +175,13 @@ class WechatMpApiPublisher(PublisherBase):
             data = json.loads(payload)
         except (json.JSONDecodeError, TypeError, ValueError):
             return None
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if "errcode" in data:
+            code = data["errcode"]
+            if type(code) is not int:
+                return None
+        return data
 
     async def _fetch_access_token(
         self, credential: dict, timeout: float
@@ -240,7 +200,7 @@ class WechatMpApiPublisher(PublisherBase):
                 resp = await client.post(_STABLE_TOKEN_PATH, json=body)
         except httpx.HTTPError as exc:
             return None, None, f"stable_token 请求失败: {type(exc).__name__}"
-        data = self._parse_api_json(resp.content)
+        data = self._parse_api_json(resp.content) if resp.is_success else None
         if data is None:
             return None, None, "stable_token 返回不是合法 JSON"
         errcode = data.get("errcode")
@@ -272,7 +232,7 @@ class WechatMpApiPublisher(PublisherBase):
             return None, True, f"{path} 请求超时，服务端结果未知"
         except httpx.HTTPError as exc:
             return None, True, f"{path} 请求失败且结果未知: {type(exc).__name__}"
-        data = self._parse_api_json(resp.content)
+        data = self._parse_api_json(resp.content) if resp.is_success else None
         if data is None:
             return None, True, f"{path} 返回不是合法 JSON（HTTP {resp.status_code}）"
         return data, True, None
@@ -383,6 +343,11 @@ class WechatMpApiPublisher(PublisherBase):
             )
 
         timeout = float(settings.wechat_mp_api_timeout_seconds)
+        try:
+            cover_bytes = await asyncio.to_thread(square_cover, cover_path, fit=True)
+        except (OSError, ValueError):
+            return PublishResult(success=False, retryable=False, error="公众号封面无法处理为有效方图")
+
         token, errcode, error = await self._fetch_access_token(credential, timeout)
         if token is None:
             return PublishResult(
@@ -396,7 +361,7 @@ class WechatMpApiPublisher(PublisherBase):
 
         # ---- 1. 封面 → 永久素材 ----
         media_id, material_error, request_started = await self._upload_cover(
-            token, cover_path, timeout
+            token, cover_bytes, timeout
         )
         if media_id is None:
             # 素材上传是隔离的库内副作用，不是发布；确定性失败可安全终止。
@@ -413,6 +378,8 @@ class WechatMpApiPublisher(PublisherBase):
 
         images = _BodyImages(body_html)
         urls = {}
+        raw["inline_assets_expected"] = len(images.local_sources())
+        raw["inline_assets_uploaded"] = 0
         paths = dict(zip(content.approved_image_refs, content.images))
         for src in images.local_sources():
             url, error = await self._upload_inline(token, Path(paths[src]), timeout)
@@ -420,6 +387,7 @@ class WechatMpApiPublisher(PublisherBase):
                 return PublishResult(success=False, retryable=False, error=error,
                                      raw_response={**raw, "stage": "inline_upload"})
             urls[src] = url
+            raw["inline_assets_uploaded"] = len(urls)
         body_html = images.with_uploaded_images(urls)
         if len(body_html.encode("utf-8")) > settings.wechat_mp_api_max_content_bytes:
             return PublishResult(success=False, retryable=False, error="替换配图后正文超过配置的内容字节上限",
@@ -454,6 +422,25 @@ class WechatMpApiPublisher(PublisherBase):
         raw["draft_media_id"] = draft_media_id
         raw["write_started"] = True
 
+        if urls:
+            saved, _, _ = await self._post_json(_DRAFT_GET_PATH, token, {"media_id": draft_media_id}, timeout)
+            rows = (saved or {}).get("news_item")
+            actual = rows[0] if isinstance(rows, list) and len(rows) == 1 and not saved.get("errcode") else None
+            verified = False
+            if isinstance(actual, dict) and isinstance(actual.get("content"), str):
+                evidence = compare_body(body_html, actual["content"])
+                raw.update(evidence)
+                verified = (evidence["body_match"] and evidence["image_match"]
+                            and actual.get("title") == content.title.strip()
+                            and actual.get("thumb_media_id") == media_id
+                            and (not content.extra.get("digest") or actual.get("digest") == content.extra["digest"]))
+            if not verified:
+                raw["stage"] = "draft_readback_failed"
+                return PublishResult(success=False, effect_applied=True, retryable=False,
+                                     platform_post_id=draft_media_id, raw_response=raw,
+                                     error="公众号草稿已创建，但正文、配图或封面回读未通过")
+            raw["draft_verified"] = True
+
         # ---- 3. freepublish/submit（公开发布写边界）----
         return await self._submit_publish(token, draft_media_id, raw, content, timeout)
 
@@ -472,41 +459,36 @@ class WechatMpApiPublisher(PublisherBase):
                                              files={"media": file})
         except httpx.HTTPError as exc:
             return None, f"正文配图上传失败：{type(exc).__name__}"
-        data = self._parse_api_json(response.content) or {}
-        if data.get("errcode"):
+        data = self._parse_api_json(response.content) if response.is_success else None
+        if data and data.get("errcode"):
             return None, f"正文配图上传失败（errcode {data['errcode']}）"
-        url = data.get("url")
-        if isinstance(url, str) and url.startswith(("http://", "https://")):
-            try:
-                if urlsplit(url).hostname:
-                    return url, None
-            except ValueError:
-                pass
-        return None, "正文配图上传未返回图片地址"
+        url = cdn_image((data or {}).get("url"))
+        if url:
+            return url, None
+        return None, "正文配图上传未返回微信素材地址"
 
     async def _upload_cover(
-        self, token: str, cover: Path, timeout: float
+        self, token: str, cover: bytes, timeout: float
     ) -> tuple[str | None, str | None, bool]:
         """material/add_material 上传 JPEG 封面 → 永久 media_id。"""
-        mime = mimetypes.guess_type(cover.name)[0] or "image/jpeg"
         try:
             async with self._client(timeout) as client:
                 resp = await client.post(
                     _ADD_MATERIAL_PATH,
                     params={"access_token": token, "type": "image"},
-                    files={"media": (cover.name, cover.read_bytes(), mime)},
+                    files={"media": ("cover.jpg", cover, "image/jpeg")},
                 )
         except httpx.TimeoutException:
             return None, "封面上传超时，素材结果未知", True
         except httpx.HTTPError as exc:
             return None, f"封面上传失败且结果未知: {type(exc).__name__}", True
-        data = self._parse_api_json(resp.content)
+        data = self._parse_api_json(resp.content) if resp.is_success else None
         if data is None:
             return None, f"封面上传返回不是合法 JSON（HTTP {resp.status_code}）", True
         errcode = data.get("errcode")
         if errcode:
             return None, f"封面上传失败（errcode {errcode}）", True
-        media_id = data.get("media_id")
+        media_id = receipt_id(data.get("media_id"))
         if not media_id or not isinstance(media_id, str):
             return None, "封面上传返回缺少 media_id", True
         return media_id, None, True
@@ -550,7 +532,7 @@ class WechatMpApiPublisher(PublisherBase):
                 False,
                 raw,
             )
-        media_id = data.get("media_id")
+        media_id = receipt_id(data.get("media_id"))
         if not media_id or not isinstance(media_id, str):
             return None, "草稿创建返回缺少 media_id", True, raw
         return media_id, None, False, raw
@@ -572,7 +554,7 @@ class WechatMpApiPublisher(PublisherBase):
         if data is not None:
             errcode = data.get("errcode")
             if not errcode:
-                candidate = data.get("publish_id")
+                candidate = receipt_id(data.get("publish_id"))
                 if isinstance(candidate, str) and candidate:
                     publish_id = candidate
                     raw["publish_id"] = publish_id
@@ -580,7 +562,7 @@ class WechatMpApiPublisher(PublisherBase):
                 raw["publish_errcode"] = int(errcode)
 
         if publish_id is None:
-            if data is not None:
+            if raw.get("publish_errcode"):
                 # 服务端明确拒绝发布：草稿副作用已发生，绝不 fallback 重发。
                 return PublishResult(
                     success=False,
@@ -647,26 +629,24 @@ class WechatMpApiPublisher(PublisherBase):
 
     @staticmethod
     def public_article(data):
-        status = data.get("publish_status")
-        if status == 0:
-            detail = data.get("article_detail")
-            items = detail.get("item") if isinstance(detail, dict) else None
-        else:
-            items = status if isinstance(status, list) else None
-        for item in items if isinstance(items, list) else ():
-            if isinstance(item, dict):
-                url = item.get("article_url")
-                if isinstance(url, str) and url.startswith(("https://mp.weixin.qq.com/", "http://mp.weixin.qq.com/")):
-                    article_id = data.get("article_id") or item.get("article_id")
-                    return article_id if isinstance(article_id, str) else None, url
-        return None, None
+        if data.get("publish_status") != 0 or data.get("errcode"):
+            return None, None
+        detail = data.get("article_detail")
+        items = detail.get("item") if isinstance(detail, dict) else None
+        if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+            return None, None
+        item = items[0]
+        url = public_article_url(item.get("article_url"))
+        if not url:
+            return None, None
+        return receipt_id(data.get("article_id") or item.get("article_id")), url
 
     # ---------------- 运维辅助 ----------------
 
     async def get_publish_status(
         self, credential: dict, publish_id: str
     ) -> dict | None:
-        """人工对账入口：返回 freepublish/get 的原始状态（脱敏后）。
+        """人工对账入口：仅返回回执状态与公开文章标识。
 
         供运营在 outcome_uncertain 或 publish_pending 后手动核对，不进自动重试。
         """
@@ -682,4 +662,11 @@ class WechatMpApiPublisher(PublisherBase):
         )
         if data is None or data.get("errcode"):
             return None
-        return data
+        status = data.get("publish_status")
+        if type(status) is not int or status not in range(7):
+            return None
+        safe = {"publish_status": status}
+        article_id, url = self.public_article(data)
+        if url:
+            safe.update(article_id=article_id, article_detail={"item": [{"article_url": url}]})
+        return safe
