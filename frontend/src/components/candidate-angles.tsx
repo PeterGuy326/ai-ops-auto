@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { QueryError } from "@/components/query-error"
+import { ReferencePicker } from "@/components/reference-picker"
 import { post, request } from "@/lib/api"
 
 type Option = {
@@ -30,10 +31,11 @@ function AngleEditor({ topicId, candidateId }: { topicId: number; candidateId: s
   const suggest = useMutation({mutationFn:()=>post<Plan>(path+scope,{}),onSuccess:data=>cache.setQueryData(key,data)})
   const [index, setIndex] = useState(0)
   const [edits, setEdits] = useState<{question:string;opening:string}|null>(null)
+  const [referenceIds, setReferenceIds] = useState<number[]>([])
   const current = plan.data?.options[index]
   const chosen = edits ?? current
   const draft = useMutation({mutationFn:()=>post<Plan>(path+"/draft"+scope,{
-    revision:plan.data?.revision,index,question:chosen?.question,opening:chosen?.opening,
+    revision:plan.data?.revision,index,question:chosen?.question,opening:chosen?.opening,reference_ids:referenceIds,
   }),onSuccess:async data=>{
     cache.setQueryData(key,data)
     await cache.invalidateQueries({queryKey:["articles"]})
@@ -56,7 +58,8 @@ function AngleEditor({ topicId, candidateId }: { topicId: number; candidateId: s
         {chosen && <><label className="grid gap-1">本稿的读者问题<Input value={chosen.question} maxLength={500}
           onChange={e=>setEdits({question:e.target.value,opening:chosen.opening})}/></label>
           <label className="grid gap-1">本稿开头<Textarea rows={3} maxLength={3000} value={chosen.opening}
-            onChange={e=>setEdits({question:chosen.question,opening:e.target.value})}/></label></>}
+          onChange={e=>setEdits({question:chosen.question,opening:e.target.value})}/></label></>}
+        <ReferencePicker ids={referenceIds} change={setReferenceIds} capturedOnly/>
       </fieldset>
       <Button disabled={draft.isPending || !chosen?.question.trim() || !chosen?.opening.trim()} onClick={()=>draft.mutate()}>
         {draft.isPending ? "正在写母稿…" : "按选定角度生成母稿"}</Button>

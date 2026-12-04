@@ -51,6 +51,7 @@ from ..core.enums import (
     ContentType,
     JobStatus,
     Platform,
+    PublisherKind,
 )
 from ..core.external_identity import normalize_zhihu_external_account_id
 from ..core.models import Account, Article, Metrics, PublicationPlan, PublishJob
@@ -1696,6 +1697,12 @@ async def _try_publishers(
                 },
             )
         if result.success or result.effect_applied or result.outcome_uncertain:
+            return result
+        if (
+            platform == Platform.DOUYIN and publisher_kind == PublisherKind.DOUYIN_OPEN_API.value
+            and raw_response.get("stage") == "create_video" and raw_response.get("outcome") == "rejected"
+        ):
+            # Respect a platform refusal of this submission across all routes.
             return result
         last = result
     return last or PublishResult(success=False, error="所有 Publisher 都失败")

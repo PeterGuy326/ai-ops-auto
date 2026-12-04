@@ -28,7 +28,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install project and development tools
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,feishu]"
       - name: Ruff
         run: python -m ruff check .
       - name: Install CJK fonts for title covers
@@ -86,11 +86,11 @@ jobs:
               "share/ai-ops-auto/prompts/accounts/_template.md",
               "share/ai-ops-auto/alembic.ini",
               "share/ai-ops-auto/alembic/env.py",
-              "share/ai-ops-auto/alembic/versions/b09fbf0bf0f0_initial_schema_baseline.py",
-              "share/ai-ops-auto/alembic/versions/a2f7c9e4d1b6_add_agent_contract_tables.py",
-              "share/ai-ops-auto/alembic/versions/d4e8a1c7b5f2_bind_contract_job_planned_time.py",
-              "share/ai-ops-auto/alembic/versions/e8b4c6d2a901_add_durable_metrics_collection_tasks.py",
           }
+          required_suffixes.update(
+              f"share/ai-ops-auto/{migration.as_posix()}"
+              for migration in Path("alembic/versions").glob("*.py")
+          )
           missing = sorted(
               suffix for suffix in required_suffixes
               if not any(name.endswith(suffix) for name in names)
@@ -140,17 +140,27 @@ jobs:
           assert PublisherPluginManifest
           assert "ai_ops.publishers.registry" not in __import__("sys").modules
 
+          from alembic.script import ScriptDirectory
           from sqlalchemy import create_engine, inspect
           from ai_ops.agent_contract.cli_commands import agent_app
           from ai_ops.api.main import app
           from ai_ops.content.generator import _load_topic_prompt
-          from ai_ops.core.db import get_code_alembic_head, get_db_alembic_head
+          from ai_ops.core.db import (
+              _alembic_config,
+              get_code_alembic_head,
+              get_db_alembic_head,
+          )
           from typer.main import get_command
 
           assert _load_topic_prompt("dws").strip(), "wheel topic prompt is not readable"
           code_head = get_code_alembic_head()
           assert code_head, "wheel Alembic migrations are not discoverable"
           assert get_db_alembic_head() == code_head, "installed wheel did not migrate to head"
+          migrations = ScriptDirectory.from_config(_alembic_config())
+          applied_chain = {
+              revision.revision for revision in migrations.walk_revisions(head=code_head)
+          }
+          assert "e8b4c6d2a901" in applied_chain, "durable metrics migration is outside the head chain"
           database_inspector = inspect(create_engine(os.environ["DATABASE_URL"]))
           tables = set(database_inspector.get_table_names())
           assert {
@@ -166,17 +176,8 @@ jobs:
 
           expected_v1_routes = {
               ("POST", "/v1/contents"),
-              ("POST", "/v1/publication-plans"),
-              ("POST", "/v1/approval-requests"),
-              ("GET", "/v1/approval-requests/{approval_id}"),
-              ("GET", "/v1/approval-requests/{approval_id}/assets/{asset_id}"),
-              ("POST", "/v1/approvals/{approval_id}/decision"),
-              ("POST", "/v1/publication-plans/{plan_id}/schedule"),
-              ("GET", "/v1/jobs/{job_id}"),
-              ("POST", "/v1/jobs/{job_id}/metrics-collections"),
-              ("POST", "/v1/performance-reviews"),
-              ("POST", "/v1/creation/projects/{topic_id}/images"),
               ("POST", "/v1/creation/projects"),
+              ("POST", "/v1/creation/projects/{topic_id}/images"),
               ("POST", "/v1/creation/context"),
               ("POST", "/v1/creation/drafts/search"),
               ("POST", "/v1/creation/drafts/read"),
@@ -187,6 +188,15 @@ jobs:
               ("POST", "/v1/creation/wechat/accounts"),
               ("POST", "/v1/creation/wechat/publish"),
               ("POST", "/v1/creation/wechat/status"),
+              ("POST", "/v1/publication-plans"),
+              ("POST", "/v1/approval-requests"),
+              ("GET", "/v1/approval-requests/{approval_id}"),
+              ("GET", "/v1/approval-requests/{approval_id}/assets/{asset_id}"),
+              ("POST", "/v1/approvals/{approval_id}/decision"),
+              ("POST", "/v1/publication-plans/{plan_id}/schedule"),
+              ("GET", "/v1/jobs/{job_id}"),
+              ("POST", "/v1/jobs/{job_id}/metrics-collections"),
+              ("POST", "/v1/performance-reviews"),
           }
           shipped_v1_routes = {
               (method.upper(), path)
@@ -195,10 +205,10 @@ jobs:
               for method in operations
               if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
           }
-          assert shipped_v1_routes == expected_v1_routes, {
-              "missing": sorted(expected_v1_routes - shipped_v1_routes),
-              "unexpected": sorted(shipped_v1_routes - expected_v1_routes),
-          }
+          assert shipped_v1_routes == expected_v1_routes, (
+              f"missing={sorted(expected_v1_routes - shipped_v1_routes)}, "
+              f"unexpected={sorted(shipped_v1_routes - expected_v1_routes)}"
+          )
           download_contract = app.openapi()["paths"][
               "/v1/approval-requests/{approval_id}/assets/{asset_id}"
           ]["get"]

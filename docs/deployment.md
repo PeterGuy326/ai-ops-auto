@@ -165,6 +165,64 @@ ai-ops worker
 
 反向代理负责 TLS、请求大小上限、超时和与公网的隔离。不建议直接向公网绑定 `0.0.0.0:8000`。
 
+## Linux / WSL 本地工作台
+
+在专用部署目录检出固定版本。Alembic 配置将 `%` 用于插值，部署目录路径需避开该字符。
+服务和迁移都从该目录读取应用的 `.env`，并使用其中的相对路径。
+准备受限权限的 `.env`，配置持久的数据库与数据目录、`API_KEY` 和 `FERNET_KEY`。
+需要保留现有凭证时须沿用原密钥，并逐项核对浏览器 profile、素材库、vault 和本地 Agent 路径。
+systemd 用户管理器的同名环境变量会覆盖 `.env`，因此应清除意外的全局覆盖项。
+
+```bash
+uv sync --locked --python 3.11
+npm --prefix frontend ci
+npm --prefix frontend run build
+systemctl --user show --property=Version
+./scripts/install_workbench_service.sh install
+./scripts/install_workbench_service.sh migrate
+systemctl --user enable --now aiops-serve.service
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS -o /dev/null http://127.0.0.1:8000/admin/
+```
+
+使用 PostgreSQL 时在 `uv sync` 中加 `--extra postgres`。安装只写入用户 unit 并重新加载配置。
+迁移通过同一用户管理器执行一次 `ai-ops init-db`，适用于空库或可识别的旧 revision。
+服务绑定 `127.0.0.1`，保留 `--desktop-login`，异常退出后自动重启。它要求数据库已到当前
+head，正常启动和重启都不会自动升级数据库。保持迁移单一执行者，升级共享数据库前先暂停写入方。
+
+在支持 systemd 的 WSL 发行版或 Linux 主机上，由操作员执行
+`loginctl show-user "$USER" -p Linger` 确认值为 `yes`。需要用户管理器在无登录会话时启动，可授权执行
+`loginctl enable-linger "$USER"`。WSL 下由 Windows 启动发行版后，用户 unit 随该发行版启动。
+
+```bash
+systemctl --user status aiops-serve.service
+systemctl --user restart aiops-serve.service
+journalctl --user -u aiops-serve.service -n 100 --no-pager
+journalctl --user -u aiops-serve-migrate.service -n 100 --no-pager
+./scripts/open_news_desk.sh
+```
+
+### 隔离验收与现场切换
+
+1. 在独立 checkout 中使用专用 SQLite、数据目录和测试密钥，安装
+   `./scripts/install_workbench_service.sh install aiops-serve-canary.service 18025`，
+   执行 `./scripts/install_workbench_service.sh migrate aiops-serve-canary.service`，再用
+   `systemctl --user enable --now aiops-serve-canary.service` 启动。核对端口 18025 的
+   `/health`、`/admin/`、重启后的服务状态和 `systemctl --user is-enabled aiops-serve-canary.service`。
+   验收完成后执行 `systemctl --user disable --now aiops-serve-canary.service`。
+2. 确认现场 systemd 用户总线可用、候选版本包含部署所需的路由与功能，并记录旧 checkout、
+   启动参数和 revision。若现场临时服务需要本地分支的飞书引用工作台路由，先确认候选版本
+   提供同等入口。单独核对 `aiops-feishu-inbox.service` 正在运行及其存储位置，让接收服务继续
+   使用原部署目录和引用数据。若发现它也写入待迁移的业务库，现场切换需要先解决该共享写入。
+3. 在备份副本上从现场 revision 验证升级。切换窗口内暂停共享业务库的 worker 和旧工作台，
+   停止 `aiops-article-preview.service` 后确认端口 8000 空闲，取得最终一致备份。
+   SQLite 用备份 API 或停写后的数据库备份流程，保留相配套的数据、vault、profile 和密钥。
+   安装并迁移稳定部署目录，启动 `aiops-serve.service`，检查原端口、工作台登录、已有数据和
+   Bot 链接，并确认飞书接收服务继续在线。通过验收后再恢复原有 worker。
+4. 若切换失败，停止并禁用新 unit，暂停业务库写入并保全切换期间的新增数据。若 DB 已升级
+   且旧代码需要旧 schema，恢复与旧版本对应的切换前备份。确认端口释放后，从记录的旧目录、
+   旧环境和参数恢复临时工作台，验证 `/health`、`/admin/` 及飞书接收进程，再恢复业务库写入。
+
 ## Docker
 
 根目录 Dockerfile 包含 Python API/worker、Alembic 迁移与服务端 HTML 模板，但**不包含**：

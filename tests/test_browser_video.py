@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ai_ops.core.enums import ContentType, Platform
+from ai_ops.core.enums import AccountHealth, ContentType, Platform
 from ai_ops.core.schemas import PublishContent
 from ai_ops.publishers import browser_video as bv
 
@@ -40,13 +40,14 @@ class FakeLocator:
     async def fill(self, text: str) -> None:
         self.page.filled.append((self.selector, text))
 
-    async def click(self, timeout: int = 0) -> None:
+    async def click(self, timeout: int = 0, trial: bool = False) -> None:
         if self.selector not in self.page.present:
             raise TimeoutError(self.selector)
         error = self.page.click_errors.get(self.selector)
         if error is not None:
             raise error
-        self.page.clicked.append(self.selector)
+        if not trial:
+            self.page.clicked.append(self.selector)
 
     async def press(self, key: str) -> None:
         self.page.pressed.append((self.selector, key))
@@ -62,8 +63,10 @@ class FakeLocator:
 
 
 class FakeResponse:
-    def __init__(self, payload) -> None:
+    def __init__(self, payload, status=200) -> None:
         self.payload = payload
+        self.status = status
+        self.ok = 200 <= status < 300
 
     async def json(self):
         return self.payload
@@ -112,8 +115,9 @@ class FakePage:
     def locator(self, selector: str) -> FakeLocator:
         return FakeLocator(self, selector)
 
-    async def goto(self, url: str, **kwargs) -> None:
+    async def goto(self, url: str, **kwargs) -> FakeResponse:
         self.goto_calls.append(url)
+        return FakeResponse(None)
 
     async def wait_for_timeout(self, _ms: int) -> None:
         return None
@@ -223,6 +227,92 @@ def test_a_logged_out_marker_is_detected_even_when_the_url_looks_normal():
 
     assert asyncio.run(bv._is_logged_out(FakePage(present={marker}), site)) is True
     assert asyncio.run(bv._is_logged_out(FakePage(), site)) is False
+
+
+_DOUYIN = bv.SITES[Platform.DOUYIN]
+
+
+@pytest.mark.parametrize(("markers", "expected"), [
+    ((), AccountHealth.UNKNOWN),
+    (_DOUYIN.signed_in_markers, AccountHealth.HEALTHY),
+    (_DOUYIN.signed_in_markers + _DOUYIN.logged_out_markers, AccountHealth.EXPIRED),
+])
+async def test_douyin_home_requires_an_authenticated_control(markers, expected):
+    page = FakePage(url=_DOUYIN.home_url, present=markers)
+    assert await bv.creator_home_health(page, _DOUYIN) is expected
+
+
+async def test_douyin_upload_page_checks_same_url_login_wall_before_set_input(tmp_path):
+    publisher = bv.BrowserVideoPublisher(Platform.DOUYIN)
+    page = FakePage(url=_DOUYIN.upload_url, present=_DOUYIN.logged_out_markers + _DOUYIN.video_input)
+    content = _content(tmp_path)
+    result = await publisher._do_publish(page, content, Path(content.videos[0]))
+    assert not result.success and not result.outcome_uncertain
+    assert page.files == [] and page.expect_calls == []
+
+
+@pytest.mark.parametrize(("payload", "status", "accepted"), [
+    ({"status_code": 0, "aweme_id": "7400000000000000001"}, 200, True),
+    ({"status_code": 0}, 200, False),
+    ({"status_code": False, "aweme_id": "123"}, 200, False),
+    ({"status_code": 1, "aweme_id": "123", "status_msg": "private-data"}, 200, False),
+    ({"status_code": 0, "aweme_id": "123"}, 502, False),
+    ({"status_code": 0, "aweme_id": "123?token=private-data"}, 200, False),
+])
+def test_douyin_receipt_requires_a_positive_status_and_numeric_identity(tmp_path, payload, status, accepted):
+    publisher = bv.BrowserVideoPublisher(Platform.DOUYIN)
+    result = publisher._douyin_receipt(FakeResponse(payload, status), payload, _content(tmp_path), {})
+    assert result.success is accepted
+    assert result.outcome_uncertain is not accepted
+    assert result.retryable is False
+    assert result.platform_post_id == (payload["aweme_id"] if accepted else None)
+    assert "private-data" not in result.model_dump_json()
+
+
+def test_douyin_accepts_only_responses_to_its_creator_center_submit_request():
+    publisher = bv.BrowserVideoPublisher(Platform.DOUYIN)
+    path = _DOUYIN.receipt_paths[0]
+
+    def matches(url, method="POST"):
+        return publisher._matches_submit_response(SimpleNamespace(
+            url=url, request=SimpleNamespace(method=method),
+        ))
+
+    assert matches(f"https://creator.douyin.com{path}/?example=1")
+    assert not matches(f"https://creator.douyin.com{path}", "GET")
+    assert not matches(f"https://example.test{path}")
+    assert not matches(f"https://creator.douyin.com{path}_preview")
+    assert not matches(f"https://creator.douyin.com/other?url={path}")
+
+
+async def test_douyin_error_after_click_trial_remains_unknown(tmp_path, monkeypatch):
+    class InterruptedClick(FakeLocator):
+        async def click(self, timeout=0, trial=False):
+            if self.selector in _DOUYIN.submit and not trial:
+                raise TimeoutError("page closed during actual click")
+            await super().click(timeout, trial)
+
+    page = FakePage(url=_DOUYIN.upload_url, present=(
+        *_DOUYIN.video_input, *_DOUYIN.title, *_DOUYIN.desc, *_DOUYIN.submit,
+    ))
+    monkeypatch.setattr(page, "locator", lambda selector: InterruptedClick(page, selector))
+    content = _content(tmp_path)
+    result = await bv.BrowserVideoPublisher(Platform.DOUYIN)._do_publish(
+        page, content, Path(content.videos[0]),
+    )
+    assert not result.success and result.outcome_uncertain and not result.retryable
+    assert result.raw_response["write_started"] is True
+
+
+def test_douyin_registry_prioritizes_approved_open_api_before_browser(monkeypatch):
+    monkeypatch.setattr(bv.settings, "douyin_open_api_enabled", True)
+    monkeypatch.setattr(bv.settings, "browser_video_publisher_enabled", True)
+
+    assert kinds_of_registry(Platform.DOUYIN) == [
+        bv.PublisherKind.DOUYIN_OPEN_API,
+        bv.PublisherKind.BROWSER_RPA,
+        bv.PublisherKind.SOCIAL_AUTO_UPLOAD,
+    ]
 
 
 def test_a_profile_name_cannot_escape_the_profile_directory(tmp_path, monkeypatch):

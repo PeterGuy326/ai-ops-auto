@@ -52,6 +52,7 @@ from ..core.schemas import (
     TopicStats,
     TopicUpdate,
 )
+from ..im.routes import router as reference_router
 from ..scheduler.worker import execute_job
 from .agent_v1 import router as agent_v1_router
 from .creator_connections import router as creator_connections_router
@@ -174,6 +175,7 @@ app.include_router(voice_studio_router)
 app.include_router(publication_evidence_router)
 app.include_router(project_writing_router)
 app.include_router(story_angles_router)
+app.include_router(reference_router)
 
 
 async def desktop_app(scope, receive, send):
@@ -208,7 +210,7 @@ class StripApiPrefixMiddleware(BaseHTTPMiddleware):
         path = request.scope.get("path", "")
         if path.startswith("/admin/api/"):
             resource = path.removeprefix("/admin/api/")
-            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents"}:
+            if resource.split("/", 1)[0] not in {"topics", "articles", "accounts", "jobs", "health", "news", "local-agents", "references"}:
                 return JSONResponse({"detail": "未知管理接口"}, status_code=404)
             request.state.admin_browser = True
             request.scope["path"] = "/" + resource
@@ -986,8 +988,6 @@ async def api_login_account(account_id: int):
         raise HTTPException(503, "登录服务暂时不可用，请稍后重试") from None
     if not pubs:
         raise HTTPException(503, "登录服务暂时不可用，请稍后重试")
-    login_publisher = pubs[0]
-    plugin_publisher = is_publisher_plugin_instance(login_publisher)
 
     try:
         async with AccountOperationLease(
@@ -1003,6 +1003,18 @@ async def api_login_account(account_id: int):
                     cred = {}
                 except Exception:
                     raise HTTPException(503, "登录服务暂时不可用，请稍后重试") from None
+
+            login_publisher = pubs[0]
+            if platform == Platform.DOUYIN:
+                from ..publishers.browser_video import BrowserVideoPublisher
+                from ..publishers.douyin_open_api import DouyinOpenApiPublisher, is_api_credential
+
+                if isinstance(login_publisher, DouyinOpenApiPublisher) and not is_api_credential(cred):
+                    login_publisher = next(
+                        (pub for pub in pubs if isinstance(pub, BrowserVideoPublisher)),
+                        login_publisher,
+                    )
+            plugin_publisher = is_publisher_plugin_instance(login_publisher)
 
             try:
                 # Keep plugin code in this Task: on Python 3.11, wait_for's

@@ -45,7 +45,8 @@ a token refreshed there would be lost on the next run, and inserting a token
 exchange into the write path would blur the result semantics.  An expired
 token during publish is therefore reported as "needs login", never refreshed.
 
-Result semantics (the worker stops fallback and retry on ``outcome_uncertain``):
+The worker stops fallback and retry on ``outcome_uncertain``. An explicit
+create refusal also stops fallback. A rate limit can retry the same route.
 
 ======================  =================  =================  ==========
 stage / failure         effect_applied    outcome_uncertain  retryable
@@ -97,6 +98,7 @@ _INIT_PART_PATH = "/api/douyin/v1/video/init_video_part_upload/"
 _UPLOAD_PART_PATH = "/api/douyin/v1/video/upload_video_part/"
 _COMPLETE_PART_PATH = "/api/douyin/v1/video/complete_video_part_upload/"
 _CREATE_VIDEO_PATH = "/api/douyin/v1/video/create_video/"
+_USER_INFO_PATH = "/oauth/userinfo/"
 _REFRESH_TOKEN_PATH = "/oauth/refresh_token/"
 
 _MAX_TEXT_CHARS = 1000
@@ -576,6 +578,8 @@ class DouyinOpenApiPublisher(PublisherBase):
                     files=files,
                     headers=headers,
                 )
+                if not resp.is_success:
+                    return None, True
                 content = resp.content
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return None, False
@@ -687,36 +691,27 @@ class DouyinOpenApiPublisher(PublisherBase):
         return "抖音刷新令牌接口返回异常，请稍后重试"
 
     async def health_check(self, account_id: int, credential: dict) -> AccountHealth:
-        """Probe the grant by refreshing it.
-
-        Three states only.  ``HEALTHY``: the platform issued a token.
-        ``EXPIRED``: the platform definitively refused the stored grant (its
-        refresh token is invalid/expired, or the app credentials are wrong), so
-        the account needs a fresh user authorisation.  ``UNKNOWN``: no verdict -
-        the credential is not an Open Platform grant, it is locally incomplete
-        (a configuration problem a re-login cannot fix), or the refresh timed
-        out / answered unreadably.  ``UNKNOWN`` lets the scheduler's probe
-        continue to the next adapter instead of overwriting it.
-
-        The refresh is a real request and it updates ``access_token`` on the
-        dict in place; the health scheduler does not persist that, so no
-        stored state changes here.
-        """
-
-        if not is_api_credential(credential):
+        """Read the account bound to the saved token. Only login may refresh it."""
+        if not is_api_credential(credential) or self._credential_error(credential):
             return AccountHealth.UNKNOWN
-        if self._missing_refresh_fields(credential):
-            return AccountHealth.UNKNOWN
-        if wire_unsafe_credential_fields(credential):
-            # A malformed stored value: a configuration problem, not a verdict.
-            return AccountHealth.UNKNOWN
-        kind, _code = await self._refresh(
-            credential, float(settings.douyin_open_api_timeout_seconds)
+        data, _ = await self._post_for_json(
+            _USER_INFO_PATH,
+            timeout=float(settings.douyin_open_api_timeout_seconds),
+            json_body={"access_token": credential["access_token"], "open_id": credential["open_id"]},
         )
-        if kind == "ok":
-            return AccountHealth.HEALTHY
-        if kind == "credential":
+        if data is None:
+            return AccountHealth.UNKNOWN
+        overall_code = _int_or_none(data.get("err_no"))
+        code = _error_code(data)
+        invalid_token_codes = {10008, 2190002, 2190008, 28001003, 28001008, 28001015}
+        if overall_code in invalid_token_codes or code in invalid_token_codes:
             return AccountHealth.EXPIRED
+        user = data.get("data")
+        if (
+            overall_code in (None, 0) and code == 0 and isinstance(user, dict)
+            and user.get("open_id") == credential["open_id"]
+        ):
+            return AccountHealth.HEALTHY
         return AccountHealth.UNKNOWN
 
     # ---------------- 校验 ----------------

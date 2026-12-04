@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { QueryError } from "@/components/query-error"
 import { VoiceStudio } from "@/components/voice-studio"
+import { ReferencePicker } from "@/components/reference-picker"
 
 async function readFile(file: File) {
   try { return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()) }
@@ -80,12 +81,24 @@ export function ManuscriptForm({ topics, topicId, firstDraft = false }: { topics
   const [title, setTitle] = useState("")
   const [body, setBody] = useState("")
   const [material, setMaterial] = useState("")
+  const [referenceIds, setReferenceIds] = useState<number[]>([])
+  const [referenceReceipt, setReferenceReceipt] = useState("")
   const preview = useMutation({
-    mutationFn: () => post<{title: string; body: string}>(`/topics/${topic}/draft-preview`, {material}),
-    onSuccess: draft => { setTitle(draft.title); setBody(draft.body) },
+    mutationFn: () => post<{title: string; body: string; reference_receipt?: string}>(
+      `/topics/${topic}/draft-preview`, {material, reference_ids: referenceIds},
+    ),
+    onSuccess: draft => {
+      setTitle(draft.title); setBody(draft.body); setReferenceReceipt(draft.reference_receipt ?? "")
+    },
   })
   const save = useMutation({
-    mutationFn: () => firstDraft ? post<Article>("/articles/first-draft", { title, body }) : api.createManuscript(Number(topic), title.trim(), body),
+    mutationFn: () => {
+      if (firstDraft) return post<Article>("/articles/first-draft", { title, body })
+      if (referenceReceipt) return post<Pick<Article, "id" | "topic_id">>(
+        `/topics/${topic}/reference-drafts`, {title, body, reference_ids: referenceIds, reference_receipt: referenceReceipt},
+      )
+      return api.createManuscript(Number(topic), title.trim(), body)
+    },
     onSuccess: async a => {
       await Promise.all([client.invalidateQueries({ queryKey: ["articles"] }), client.invalidateQueries({ queryKey: ["topics"] })])
       navigate("/articles/" + a.id + "?topic=" + a.topic_id)
@@ -93,7 +106,8 @@ export function ManuscriptForm({ topics, topicId, firstDraft = false }: { topics
   })
   return <form className="space-y-3" onSubmit={e => { e.preventDefault(); save.mutate() }}>
     {firstDraft ? <p className="text-sm text-muted-foreground">稿件将保存到「我的创作」。</p> : <><Label htmlFor="manuscript-topic">所属专题</Label>
-    <FieldSelect id="manuscript-topic" disabled={preview.isPending} required value={topic} placeholder="选择专题" onValueChange={setTopic}>
+    <FieldSelect id="manuscript-topic" disabled={preview.isPending || !!referenceReceipt || save.isPending}
+      required value={topic} placeholder="选择专题" onValueChange={value => {setTopic(value); setReferenceIds([])}}>
       {topics.filter(t => !topicId || t.id === topicId).map(t => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}
     </FieldSelect></>}
     {!firstDraft && topic && !title && !body && <details className="space-y-2">
@@ -101,12 +115,19 @@ export function ManuscriptForm({ topics, topicId, firstDraft = false }: { topics
       <Label htmlFor="draft-material">素材与写作要求</Label>
       <Textarea id="draft-material" rows={4} maxLength={80000} value={material} disabled={preview.isPending}
         onChange={e=>setMaterial(e.target.value)}/>
+      <fieldset disabled={preview.isPending}><ReferencePicker ids={referenceIds} change={setReferenceIds} capturedOnly/></fieldset>
       <Button type="button" variant="outline" disabled={!material.trim() || preview.isPending}
         onClick={()=>preview.mutate()}>{preview.isPending ? "正在写稿…" : "生成草稿"}</Button>
       <QueryError error={preview.error}/>
     </details>}
     <Label htmlFor="manuscript-title">原稿标题</Label><Input id="manuscript-title" disabled={preview.isPending} required maxLength={256} value={title} onChange={e => setTitle(e.target.value)}/>
     <Label htmlFor="manuscript-body">原稿全文</Label><Textarea id="manuscript-body" disabled={preview.isPending} required rows={8} value={body} onChange={e => setBody(e.target.value)}/>
+    {referenceReceipt && <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span>本次出稿使用 {referenceIds.length} 篇参考</span>
+      <Button type="button" size="sm" variant="ghost" disabled={save.isPending} onClick={() => {
+        setTitle(""); setBody(""); setReferenceReceipt(""); save.reset()
+      }}>返回素材重选</Button>
+    </div>}
     <Button disabled={(!topic && !firstDraft) || !title.trim() || !body.trim() || save.isPending}>保存原稿</Button>
     <QueryError error={save.error}/>
   </form>
