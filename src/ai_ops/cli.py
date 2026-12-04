@@ -14,6 +14,7 @@ from .agent_contract.cli_commands import agent_app
 from .personal_im.cli_commands import register_im_commands
 from .jobhunt.cli_commands import jobhunt_app
 from .materials.cli_commands import materials_app
+from .content.douyin_cli_commands import douyin_app
 from .news.cli_commands import news_app
 from .im.cli_commands import im_app as reference_im_app, reference_app
 from .plugin_commands import plugin_app
@@ -356,6 +357,7 @@ app.add_typer(reference_app, name="reference")
 
 # 素材库：手机照片 / 视频 0 步入库（百度网盘相册同步）
 app.add_typer(materials_app, name="materials")
+app.add_typer(douyin_app, name="douyin")
 register_im_commands(app)
 app.add_typer(profile_app, name="profile")
 

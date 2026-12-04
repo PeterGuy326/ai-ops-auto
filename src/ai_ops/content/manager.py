@@ -229,7 +229,7 @@ def receipt_visibility(job: PublishJob) -> str:
         return "public"
     if (
         raw.get("publish_errcode") or raw.get("stage") == "rejected"
-        or (raw.get("stage") == "create_video" and raw.get("outcome") == "rejected")
+        or (raw.get("stage") in {"create_video", "create_image_text"} and raw.get("outcome") == "rejected")
     ):
         return "rejected"
     if raw.get("stage") in {"draft_only", "draft_readback_failed"}:
