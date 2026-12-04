@@ -66,6 +66,12 @@ def test_import_idempotent(session, account):
     assert session.query(PublishJob).filter_by(account_id=account.id).count() == 1
 
 
+def test_douyin_archive_requires_a_work_identity(session, account):
+    with pytest.raises(ValueError, match="作品 ID 或公开链接"):
+        dist.import_published_post(session, account.id, title="未知是否投稿", platform_post_id=" ")
+    assert session.query(PublishJob).count() == 0
+
+
 def test_article_library_cursor_and_individual_platform_link(session, account):
     published = dist.import_published_post(
         session, account.id, title="作品", platform_url="https://www.douyin.com/video/1234"

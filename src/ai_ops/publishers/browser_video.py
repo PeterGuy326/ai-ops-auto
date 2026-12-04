@@ -26,11 +26,13 @@ import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..config import settings
 from ..core.enums import AccountHealth, ContentType, Platform, PublisherKind
 from ..core.schemas import PublishContent, PublishResult
 from ..runtime.playwright_factory import get_async_playwright, get_launch_kwargs
+from ..runtime.receipts import write_publish_receipt
 from .base import PublisherBase
 
 LOGIN_WORDS = ("login", "passport", "sso", "auth")
@@ -59,6 +61,7 @@ class VideoSite:
     login_wall: tuple[str, ...]
     receipt_id_keys: tuple[str, ...]
     logged_out_markers: tuple[str, ...] = ()  # visible only while logged out
+    signed_in_markers: tuple[str, ...] = ()  # positive evidence, where known
     category: tuple[str, ...] = ()  # opener for a required 分区/分类 field
     category_search: tuple[str, ...] = ()
     # A required compliance statement (B站 创作声明). The option is only chosen
@@ -191,7 +194,14 @@ SITES: dict[Platform, VideoSite] = {
             'text=验证码登录',
         ),
         receipt_id_keys=("aweme_id", "item_id"),
-        logged_out_markers=("#douyin_login_comp_scan_title", "text=扫码登录"),
+        logged_out_markers=(
+            "#douyin_login_comp_scan_title", "#douyin_login_comp_scan_code_qrcode", "text=扫码登录",
+        ),
+        # Creator-home indicators also used by the vendored Easel readback.
+        signed_in_markers=(
+            'button[class*="douyin-creator-master-button"]',
+            '#douyin-creator-master-side-upload-wrap button',
+        ),
         title_max=30,
         desc_max=1000,
     ),
@@ -326,6 +336,21 @@ async def _is_logged_out(page: Any, site: VideoSite) -> bool:
     return False
 
 
+async def creator_home_health(page: Any, site: VideoSite) -> AccountHealth:
+    if await _is_logged_out(page, site):
+        return AccountHealth.EXPIRED
+    if not site.signed_in_markers:
+        return AccountHealth.HEALTHY
+    if urlsplit(page.url).hostname != urlsplit(site.home_url).hostname:
+        return AccountHealth.UNKNOWN
+    if await _is_visible(page, site.signed_in_markers, timeout_ms=3_000):
+        if not await _is_logged_out(page, site):
+            return AccountHealth.HEALTHY
+    if await _is_logged_out(page, site):
+        return AccountHealth.EXPIRED
+    return AccountHealth.UNKNOWN
+
+
 async def _first_attached(page: Any, selectors: tuple[str, ...], timeout_ms: int = 8_000) -> Any:
     """Return the first attached locator among the candidates, or raise.
 
@@ -406,40 +431,31 @@ class BrowserVideoPublisher(PublisherBase):
         usable right now", which is what the API's login action means for
         every other adapter.
         """
-        directory = _profile_dir(self.platform, account_id, credential)
-        async_playwright = get_async_playwright()
-        try:
-            async with async_playwright() as p:
-                context = await p.chromium.launch_persistent_context(
-                    str(directory), **_context_kwargs()
-                )
-                try:
-                    page = context.pages[0] if context.pages else await context.new_page()
-                    await page.goto(self.site.home_url, wait_until="domcontentloaded", timeout=45_000)
-                    await page.wait_for_timeout(3_000)
-                    logged_in = not await _is_logged_out(page, self.site)
-                finally:
-                    await context.close()
-        except Exception:  # noqa: BLE001 - a broken profile is just "not logged in"
+        if await self.health_check(account_id, credential) != AccountHealth.HEALTHY:
             return False
-        credential["profile"] = directory.name.removeprefix(f"{self.platform.value.lower()}_")
-        return logged_in
+        if not credential.get("profile"):
+            credential["profile"] = f"acc_{account_id}"
+        return True
 
     async def health_check(self, account_id: int, credential: dict) -> AccountHealth:
-        directory = _profile_dir(self.platform, account_id, credential)
-        async_playwright = get_async_playwright()
         try:
+            directory = _profile_dir(self.platform, account_id, credential)
+            if self.platform == Platform.DOUYIN and not any(directory.iterdir()):
+                return AccountHealth.UNKNOWN
+            async_playwright = get_async_playwright()
             async with async_playwright() as p:
                 context = await p.chromium.launch_persistent_context(
                     str(directory), **_context_kwargs()
                 )
                 try:
                     page = context.pages[0] if context.pages else await context.new_page()
-                    await page.goto(self.site.home_url, wait_until="domcontentloaded", timeout=45_000)
+                    response = await page.goto(
+                        self.site.home_url, wait_until="domcontentloaded", timeout=45_000
+                    )
+                    if self.platform == Platform.DOUYIN and (response is None or not response.ok):
+                        return AccountHealth.UNKNOWN
                     await page.wait_for_timeout(2_000)
-                    if await _is_logged_out(page, self.site):
-                        return AccountHealth.EXPIRED
-                    return AccountHealth.HEALTHY
+                    return await creator_home_health(page, self.site)
                 finally:
                     await context.close()
         except Exception:  # noqa: BLE001 - unknown, not a verdict about the account
@@ -547,9 +563,13 @@ class BrowserVideoPublisher(PublisherBase):
     ) -> PublishResult:
         steps: dict[str, Any] = {}
         try:
-            await page.goto(self.site.upload_url, wait_until="domcontentloaded", timeout=60_000)
+            response = await page.goto(
+                self.site.upload_url, wait_until="domcontentloaded", timeout=60_000
+            )
             await page.wait_for_timeout(3_000)
-            if _is_login_url(page.url):
+            if _is_login_url(page.url) or (
+                self.platform == Platform.DOUYIN and await _is_logged_out(page, self.site)
+            ):
                 # Same as a missing profile: the upload page was only read, so
                 # no write happened and a fallback Publisher may still work.
                 return PublishResult(
@@ -558,6 +578,11 @@ class BrowserVideoPublisher(PublisherBase):
                     retryable=True,
                     error=f"{self.site.label}登录态已失效：重新运行 scripts/browser_login.py",
                 )
+            if self.platform == Platform.DOUYIN and (
+                response is None or not response.ok
+                or urlsplit(page.url).hostname != urlsplit(self.site.upload_url).hostname
+            ):
+                raise RuntimeError("无法确认抖音上传页")
             steps["upload_page"] = True
 
             upload = await _first_attached(page, self.site.video_input, timeout_ms=20_000)
@@ -577,6 +602,8 @@ class BrowserVideoPublisher(PublisherBase):
                 await description.fill(content.body[: self.site.desc_max])
                 steps["desc"] = True
             except TimeoutError:
+                if self.platform == Platform.DOUYIN and content.body:
+                    raise
                 steps["desc"] = "no-editor"
 
             if self.site.tags:
@@ -632,6 +659,8 @@ class BrowserVideoPublisher(PublisherBase):
                 )
 
             submit = await _first(page, self.site.submit, timeout_ms=15_000)
+            if self.platform == Platform.DOUYIN:
+                await submit.click(trial=True, timeout=180_000)
         except Exception as exc:  # noqa: BLE001 - nothing was submitted yet
             return PublishResult(
                 success=False,
@@ -643,12 +672,15 @@ class BrowserVideoPublisher(PublisherBase):
         clicked = False
         try:
             async with page.expect_response(
-                lambda response: any(path in response.url for path in self.site.receipt_paths),
+                self._matches_submit_response,
                 timeout=120_000,
             ) as pending:
                 # The button is disabled while the video is still being read;
                 # click() waits for actionability, so a failure here means the
                 # form never became submittable and nothing was written.
+                # An error during the actual Douyin click may happen after
+                # dispatch. Only the preceding actionability trial is read-only.
+                clicked = self.platform == Platform.DOUYIN
                 await submit.click(timeout=180_000)
                 clicked = True
             response = await pending.value
@@ -670,6 +702,8 @@ class BrowserVideoPublisher(PublisherBase):
                 error=f"{self.site.label}提交后没有拿到回执：{exc.__class__.__name__}",
                 raw_response={"write_started": True, "steps": steps, "receipt": "missing"},
             )
+        if self.platform == Platform.DOUYIN:
+            return self._douyin_receipt(response, payload, content, steps)
         receipt = _receipt_id(payload, self.site.receipt_id_keys)
         if receipt is None:
             return PublishResult(
@@ -688,6 +722,50 @@ class BrowserVideoPublisher(PublisherBase):
             platform_post_id=receipt,
             platform_url=post_url,
             raw_response={"steps": steps, "receipt": "id"},
+        )
+
+    def _matches_submit_response(self, response: Any) -> bool:
+        if self.platform != Platform.DOUYIN:
+            return any(path in response.url for path in self.site.receipt_paths)
+        url = urlsplit(response.url)
+        return (
+            url.scheme == "https"
+            and url.netloc == urlsplit(self.site.upload_url).netloc
+            and response.request.method == "POST"
+            and url.path.rstrip("/") in self.site.receipt_paths
+        )
+
+    def _douyin_receipt(self, response, payload, content, steps) -> PublishResult:
+        # The browser route is experimental. Conflicting or unrecognized
+        # responses may follow a real submission and must suppress fallback.
+        raw = {"write_started": True, "steps": steps}
+        code = payload.get("status_code") if isinstance(payload, dict) else None
+        post_id = _receipt_id(payload, self.site.receipt_id_keys)
+        if (
+            response.ok and type(code) is int and code == 0
+            and post_id and len(post_id) <= 128 and post_id.isascii() and post_id.isdecimal()
+        ):
+            result = PublishResult(
+                success=True,
+                effect_applied=True,
+                retryable=False,
+                platform_post_id=post_id,
+                platform_url=self.site.post_url.format(post_id=post_id),
+                raw_response={**raw, "stage": "submitted", "receipt": "id"},
+            )
+            write_publish_receipt(
+                job_id=content.job_id, operation_id=content.operation_id,
+                publisher_kind=self.kind.value, result=result,
+            )
+            return result
+        return PublishResult(
+            success=False,
+            effect_applied=False,
+            retryable=False,
+            outcome_uncertain=True,
+            error="抖音投稿回执无法确认受理结果，请到创作者中心核对",
+            raw_response={**raw, "receipt": "unconfirmed", "http_status": response.status,
+                          "status_code": code if type(code) is int else None},
         )
 
     async def _set_category(self, page: Any, content: PublishContent, steps: dict) -> None:

@@ -174,6 +174,11 @@ once release automation is established.
 
 ### Changed
 
+- Douyin runs the enabled Open Platform adapter before browser automation. Its account check reads
+  the saved token's account, and only explicit login refreshes it. The browser checks for an
+  authenticated control before confirming login and treats an unverified submit receipt as unknown.
+  A definite Open Platform submission rejection stops fallback. Manual publication backfill requires
+  a work ID or URL. The publishing SOP records the verification limits and TikTok inbox boundary.
 - The bilitool adapter reports a platform rejection as a definite failure instead of an
   unknown outcome. When bilitool exits 0 without a bvid line and its last line is an
   `[ERROR]` from its own `bilitool` logger with no traceback, the publish request was

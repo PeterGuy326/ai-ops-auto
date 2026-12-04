@@ -988,8 +988,6 @@ async def api_login_account(account_id: int):
         raise HTTPException(503, "登录服务暂时不可用，请稍后重试") from None
     if not pubs:
         raise HTTPException(503, "登录服务暂时不可用，请稍后重试")
-    login_publisher = pubs[0]
-    plugin_publisher = is_publisher_plugin_instance(login_publisher)
 
     try:
         async with AccountOperationLease(
@@ -1005,6 +1003,18 @@ async def api_login_account(account_id: int):
                     cred = {}
                 except Exception:
                     raise HTTPException(503, "登录服务暂时不可用，请稍后重试") from None
+
+            login_publisher = pubs[0]
+            if platform == Platform.DOUYIN:
+                from ..publishers.browser_video import BrowserVideoPublisher
+                from ..publishers.douyin_open_api import DouyinOpenApiPublisher, is_api_credential
+
+                if isinstance(login_publisher, DouyinOpenApiPublisher) and not is_api_credential(cred):
+                    login_publisher = next(
+                        (pub for pub in pubs if isinstance(pub, BrowserVideoPublisher)),
+                        login_publisher,
+                    )
+            plugin_publisher = is_publisher_plugin_instance(login_publisher)
 
             try:
                 # Keep plugin code in this Task: on Python 3.11, wait_for's

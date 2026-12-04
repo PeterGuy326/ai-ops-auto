@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -23,6 +24,7 @@ from ai_ops.core.enums import AccountHealth, ContentType, Platform, PublisherKin
 from ai_ops.core.schemas import PublishContent
 from ai_ops.publishers import douyin_open_api as m
 from ai_ops.publishers.douyin_open_api import DouyinOpenApiPublisher
+from tests.test_ui_auth_security import ui_app as ui_app
 
 MB = 1024 * 1024
 
@@ -117,6 +119,88 @@ def _video(root, name="a.mp4", size=4096) -> str:
 
 def _publisher(router: _Router) -> DouyinOpenApiPublisher:
     return DouyinOpenApiPublisher(transport=httpx.MockTransport(router))
+
+
+@pytest.mark.parametrize(("final", "job_status", "visibility"), [
+    (_ok(item_id=ITEM_ID), "success", "submitted"),
+    (_err(2114005), "failed", "rejected"),
+    (httpx.ReadTimeout("submission-response-lost"), "failed", "unconfirmed"),
+], ids=["accepted", "rejected", "unknown"])
+def test_reviewed_douyin_distribution_persists_distinct_receipts(
+    ui_app, assets, monkeypatch, final, job_status, visibility,
+):
+    from ai_ops.core.models import Account, Article, Asset, Topic
+    from ai_ops.publishers.registry import PublisherRegistry
+    from ai_ops.scheduler import worker
+
+    client, factory = ui_app
+    client.headers["X-API-Key"] = "prod-ui-secret"
+    router = _Router().on(m._UPLOAD_VIDEO_PATH, _upload_ok()).on(m._CREATE_VIDEO_PATH, final)
+    registry = PublisherRegistry()
+    registry.register(Platform.DOUYIN, lambda: _publisher(router), priority=1)
+    fallback_calls = []
+
+    class Fallback(DouyinOpenApiPublisher):
+        async def publish(self, *args):
+            fallback_calls.append(args)
+            return await super().publish(*args)
+
+    registry.register(Platform.DOUYIN, lambda: Fallback(transport=httpx.MockTransport(_never_called)))
+    monkeypatch.setattr(settings, "auto_publish_enabled", False)
+    monkeypatch.setattr(settings, "nurture_days", 0)
+    monkeypatch.setattr(worker, "get_credential", lambda *_: dict(CREDENTIAL))
+    execution = replace(
+        worker.WorkerExecutionContext.for_control_plane(factory.begin, registry),
+        schedule_after_publish=lambda _: None,
+        notify_success=lambda _: None,
+        notify_failed=lambda _: None,
+    )
+
+    with factory.begin() as db:
+        project = Topic(name="抖音隔离测试")
+        db.add(project)
+        db.flush()
+        account = Account(topic_id=project.id, platform="douyin", nickname="隔离账号")
+        article = Article(topic_id=project.id, title="试验视频", body="本地审批闭环",
+                          content_type="video", target_platforms=["douyin"])
+        db.add_all([account, article])
+        db.flush()
+        article_id, account_id = article.id, account.id
+        db.add(Asset(article_id=article_id, asset_type="video", source="user_upload",
+                     local_path=_video(assets)))
+
+    distribute = f"/articles/{article_id}/distribute"
+    assert client.post(distribute, json=[account_id]).status_code == 400
+    assert router.calls == []
+    assert client.post(f"/articles/{article_id}/approve").json()["status"] == "ready"
+    scheduled = client.post(distribute, json=[account_id])
+    assert scheduled.status_code == 200, scheduled.text
+    job_id = scheduled.json()[0]["id"]
+    assert router.calls == []
+
+    result = asyncio.run(worker.execute_job(job_id, execution_context=execution))
+    assert result.success is (job_status == "success")
+    if not result.success:
+        assert not result.retryable
+    assert fallback_calls == []
+    assert router.paths() == [m._UPLOAD_VIDEO_PATH, m._CREATE_VIDEO_PATH]
+    jobs = client.get(f"/accounts/{account_id}/jobs").json()
+    assert jobs[0]["status"] == job_status and jobs[0]["platform"] == "douyin"
+    evidence_url = f"/jobs/{job_id}/evidence"
+    evidence = client.get(evidence_url).json()
+    assert evidence["visibility"] == visibility
+    assert evidence["outcome_uncertain"] is (visibility == "unconfirmed")
+
+    if visibility == "submitted":
+        assert evidence["post_id"] == ITEM_ID and evidence["url"] is None
+        assert client.post(f"/jobs/{job_id}/observations", json={
+            "visibility": "public", "post_id": ITEM_ID, "evidence": "离线模拟人工在创作者中心核对",
+        }).status_code == 200
+        assert client.get(evidence_url).json()["visibility"] == "public"
+    else:
+        assert evidence["post_id"] is None
+    assert not asyncio.run(worker.execute_job(job_id, execution_context=execution)).success
+    assert router.paths() == [m._UPLOAD_VIDEO_PATH, m._CREATE_VIDEO_PATH]
 
 
 # ---------------------------------------------------------------------------
@@ -569,7 +653,7 @@ def test_failed_part_stops_before_complete_and_create(assets, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# login / health_check：/oauth/refresh_token/
+# Login refresh and read-only account probe
 # ---------------------------------------------------------------------------
 
 REFRESH_OK = {
@@ -697,18 +781,33 @@ def test_health_steps_aside_for_browser_and_incomplete_credentials(assets):
 @pytest.mark.parametrize(
     "response, expected",
     [
-        (REFRESH_OK, AccountHealth.HEALTHY),
-        ({"data": {"error_code": 10010}}, AccountHealth.EXPIRED),
-        ({"data": {"error_code": 10001}}, AccountHealth.UNKNOWN),
+        ({"err_no": 0, "data": {"error_code": "0", "open_id": CREDENTIAL["open_id"]}}, AccountHealth.HEALTHY),
+        ({"err_no": 28001008}, AccountHealth.EXPIRED),
+        ({"data": {"error_code": 28001003}}, AccountHealth.EXPIRED),
+        ({"err_no": 28001018}, AccountHealth.UNKNOWN),
+        ({"err_no": 0, "data": {"error_code": 0, "open_id": "different-account"}}, AccountHealth.UNKNOWN),
+        ({"err_no": 5, "data": {"error_code": 0, "open_id": CREDENTIAL["open_id"]}}, AccountHealth.UNKNOWN),
         ("non-json", AccountHealth.UNKNOWN),
+        (httpx.ReadTimeout("slow"), AccountHealth.UNKNOWN),
     ],
-    ids=["healthy", "expired", "transient", "unreadable"],
+    ids=["healthy", "expired", "nested-expired", "scope", "other-account", "conflict", "unreadable", "timeout"],
 )
-def test_health_maps_the_refresh_verdict(assets, response, expected):
-    handler = httpx.Response(502, text="x") if response == "non-json" else httpx.Response(200, json=response)
-    publisher = _publisher(_oauth_router(handler))
+def test_health_reads_active_account_without_refreshing_or_mutating(assets, response, expected):
+    handler = response
+    if response == "non-json":
+        handler = httpx.Response(502, text="x")
+    elif isinstance(response, dict):
+        handler = httpx.Response(200, json=response)
+    router = _oauth_router(_never_called).on(m._USER_INFO_PATH, handler)
+    credential = dict(CREDENTIAL)
 
-    assert asyncio.run(publisher.health_check(1, dict(CREDENTIAL))) is expected
+    assert asyncio.run(_publisher(router).health_check(1, credential)) is expected
+    assert credential == CREDENTIAL
+    request, = router.calls
+    assert request.url.path == m._USER_INFO_PATH
+    assert json.loads(request.content) == {
+        "access_token": CREDENTIAL["access_token"], "open_id": CREDENTIAL["open_id"],
+    }
 
 
 # ---------------------------------------------------------------------------

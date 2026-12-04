@@ -39,7 +39,7 @@ CLI 是 Publisher 的一种执行后端，不是新的控制面。一个发布 C
 | 小红书 | [`redbook-cli 0.2.0`](https://pypi.org/project/redbook-cli/) | 图文/视频/定时，但没有结构化发布 ID，并会下载预编译二进制 | 不进主链路 |
 | 小红书 | [`flow-xhs 0.1.2`](https://pypi.org/project/flow-xhs/) | JSON/JSONL 较完整，但没有可审计源码和许可证 | 拒绝默认集成 |
 | 小红书 | [`xiaohongshu-mcp`](https://github.com/xpzouying/xiaohongshu-mcp) | 活跃但仍是本机 Chrome/Rod 自动化，不是官方接口 | 只允许 localhost、版本锁定、tool allowlist 和严格 readback 的可选插件 |
-| 抖音/头条视频 | [官方开放平台](https://open.douyin.com/platform/resource/docs/openapi/video-management/douyin/create/create-video/) | OAuth/scope/审核后可返回 item id；用户必须明确知情 | 已接 default-off 内置适配器 `douyin_open_api`（未 canary）；准入要求开发者主体为党政机关或事业单位，申请下来之前不可用；`dy-cli` 社区逆向/浏览器路径不默认接入 |
+| 抖音 | [官方 AI CLI](https://developer.open-douyin.com/docs/resource/zh-CN/ai-platform/advanced-usage/douyin-ai-cli-doc) · [官方 MCP 服务广场](https://developer.open-douyin.com/docs/resource/zh-CN/dop/ability/mcp-service/mcp-service-desc) · [官方创建视频](https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-create) | 公开 CLI/MCP 文档未查到作品投稿。开放 API 需获批能力和作者 `video.create.bind` 授权，受理返回作品 ID | 已接默认关闭的 `douyin_open_api`，未经实号验收；受控个人账号路线见[抖音投稿与归档](publishing-sop.md#抖音投稿与归档) |
 | 视频号 | [官方「视频号」文档专区](https://developers.weixin.qq.com/doc/channels/) / [视频号权限集说明](https://developers.weixin.qq.com/doc/oplatform/Third-party_Platforms/2.0/product/channel_authority.html) | 没有对外开放的内容发布接口：专区是视频号小店 / 本地生活商家的电商接口；第三方平台可申请的视频号权限集只有留资、直播数据、达人数据、商品橱窗 4 个（页面 2026-06-30 编辑） | 不实现官方 API。个人账号只能用视频号助手网页 / App 手动发表；SAU 浏览器路径保留为 fallback，无真发证据 |
 | 抖音/快手/小红书/B 站/视频号 | [`social-auto-upload@008e4ff`](https://github.com/dreammis/social-auto-upload/commit/008e4ff66abdf48eb1f4b999272ef979711af436) | 当前 main 已标 MIT，但旧审计 pin 仍缺 post ID/URL；B 站路径还可能运行时下载/更新 biliup | 保留兼容 fallback；禁止跟随 main 和运行时自更新，先补结构化回执 |
 | B 站/抖音/小红书/视频号 | 本项目 `BrowserVideoPublisher`（`BROWSER_VIDEO_PUBLISHER_ENABLED`，默认关闭） | 真实 Chrome + 个人扫码会话驱动平台创作者后台，提交后只认平台提交响应里的 post id；不伪装客户端、不绕风控 | 个人账号唯一可自动化路径；B 站优先，选择器用 `scripts/browser_probe.py` 真机校准；其余三平台选择器未验证 |
@@ -51,7 +51,7 @@ CLI 是 Publisher 的一种执行后端，不是新的控制面。一个发布 C
 | 微信公众号 | [官方草稿/发布 API](https://developers.weixin.qq.com/doc/offiaccount/Publish/Publish.html) | 草稿 ID、publish ID 和状态轮询边界明确，但账号类型/认证资格受限 | 自建官方 API 插件优先；先验证账号当前权限 |
 | 微信公众号 | [`ghostwriter-cli 0.1.1`](https://pypi.org/project/ghostwriter-cli/) | 基于官方 API 只写草稿箱，不执行最终群发 | 可选 `draft` Adapter；不能冒充 `published` |
 | 百家号/搜狐号 | 无已核验的可信独立发布 CLI | 百家号需先在账号后台确认当前官方合同/资格；搜狐号有条件账号可用内容同步权益 | 保留 default-off Stub；有官方同步/API 权益时优先，不猜测私有接口 |
-| TikTok | [官方 Content Posting API](https://developers.tiktok.com/products/content-posting-api) | 有 OAuth、publish ID 和状态查询，但不是现成 CLI | 未来用官方 API 做薄 CLI/Publisher |
+| TikTok 国际版 | [官方 Content Posting API](https://developers.tiktok.com/products/content-posting-api) | 草稿传输用 `publish_id` 查询，创作者在 TikTok 收件箱确认投稿 | 视频成品页已接默认关闭的 `video.upload` 草稿交付，未注册直接投稿 Publisher |
 | TikTok | [`tiktok-uploader 1.2.0`](https://pypi.org/project/tiktok-uploader/) | Playwright CLI，无 post ID/URL/JSON，失败退出语义不可靠 | 仅浏览器 fallback 候选 |
 | YouTube | [`youtubeuploader v1.25.5`](https://github.com/porjo/youtubeuploader/releases/tag/v1.25.5) | 基于官方 Data API；`-metaJSONout` 可得到 video resource/ID | 已接 default-off canary；receipt 是成功边界，当前没有 SAU fallback |
 | GitHub Pages | `git` + 固定 `pnpm|npx`；默认关闭的 [`gh v2.97.0`](https://github.com/cli/cli/releases/tag/v2.97.0) 验证 | `gh` 没有 Pages 专用子命令；固定 `gh api` 先校验站点，再按精确 commit 查询 deployment，最后用非秘密 marker 读取公网 URL | 已接 default-off Experimental 验证纵切；只有离线 mock 契约，未连真实 remote/Pages，不能升 Stable |
@@ -102,12 +102,12 @@ YouTube 还有平台级前置条件：2020-07-28 后创建且未经审核的 API
    [Publishing SOP §三-E](publishing-sop.md)。
 4. **已落地（默认关闭，未 canary）**：抖音与快手的官方视频发布 API 各接了一个
    default-off 适配器（内置 Publisher，未走 Plugin SDK），带分片上传、确定/未知结果语义、
-   令牌刷新只在 `login()` 中完成的离线契约测试。两者都受平台准入限制（抖音要求开发者
-   主体为党政机关或事业单位；快手需资质认证与接口权限审核），均未经真实账号 canary。
+   令牌刷新路径的离线契约测试。抖音需获批应用能力和用户授权；快手需资质认证与接口权限审核。
+   两条路线均待真实账号 canary。
    2026-11-29 复读抖音《发布能力使用规范》：面向用户自己投稿的 SDK / H5 投稿能力也只对注册满
    1 年且注册资本 ≥ 50 万的企业开放（个体工商户不开放），且只能把内容传到抖音编辑页、由用户
    手动点发布——个人拿不到，有企业主体也做不了无人值守发布。
-   微信公众号官方 API 与 TikTok API 不在此条范围：前者另有 default-off 适配器，后者未实现。
+   微信公众号另有默认关闭的官方 API 适配器。TikTok 国际版通过官方 API 交付草稿，由用户确认投稿。
 
 ### Wave 2：有限场景 Adapter
 
