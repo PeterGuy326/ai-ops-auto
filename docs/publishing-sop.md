@@ -624,10 +624,12 @@ python scripts/browser_canary.py bilibili --pack "..." \
 
 ### 抖音投稿与归档
 
-1. 选发布路线时依次查官方 CLI、官方 MCP、开放 API 和受控创作者后台。公开的抖音 AI CLI 文档列出
-   管理智能体和 MCP 服务的命令，官方 MCP 服务广场列出搜索、跳转链接和经营任务等能力。这两个入口均未查到
-   抖音作品投稿契约。项目 `ai-ops agent` 和 operations MCP 提供审批编排，抖音目前无精确审批的渲染适配器。
-   [抖音 AI CLI](https://developer.open-douyin.com/docs/resource/zh-CN/ai-platform/advanced-usage/douyin-ai-cli-doc) [官方 MCP 服务广场](https://developer.open-douyin.com/docs/resource/zh-CN/dop/ability/mcp-service/mcp-service-desc) [项目 MCP](mcp.md)
+1. 抖音开放平台于 2026-12-03 公布了个人账号 `douyin-open-cli`。2026-12-04 安装的官方最新版为
+   `1.0.11`，其 `video --help` 与配套 Skill 列出 `list`、`parse`、`text`。发布公告提到投稿，
+   实机版本尚无可调用的视频或图文投稿子命令。用 `ai-ops douyin cli-status` 核对当前能力及本地授权。
+   本人扫码登录后，可用 `douyin-open-cli video list --count 10` 核对近期作品。登录状态和作用域与
+   开放 API 的 `video.create.bind` 授权分别核对。项目抖音发布继续使用以下已接通的入口。
+   [官方公告](https://developer.open-douyin.com/forum/synthesize/post/6b11b48ad8bbe09fad62690b) · [官方安装指南](https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md)
 2. 在「账号管理」登记本项目要投稿的抖音号。手动路径直接打开抖音创作者中心并核对当前抖音号。
    若使用已授权的浏览器 canary，在可信终端运行 `python scripts/browser_login.py douyin --account-id <id> --headed`，
    与执行端共用 `DATA_DIR`。浏览器适配器开启时，工作台「验证凭证」会核对浏览器账号已保存的会话。官方 API 路径先核验已获批的
@@ -643,6 +645,33 @@ python scripts/browser_canary.py bilibili --pack "..." \
 5. 在「发布计划」打开原任务证据，保留目标账号、回执阶段和作品 ID；用同一任务的人工核验记录补入审核中、已公开、
    已拒绝或仍未知与依据。公开状态由创作者中心核验。纯手动投稿没有任务时，确认公开后用
    `POST /accounts/{id}/import-published` 按原账号回填作品 ID 或公开链接。账号、站点和作品仍未核实时保留待核对状态。
+
+#### 一篇文章生成图文和竖屏视频
+
+1. 用工作台稿件 ID 或本地 Markdown 生成一份本地预览包。用稿件 ID 时记录项目、来源 ID、版本时间和正文摘要。
+   每次为输出指定一个新目录。按需通过重复的 `--evidence` 选用最多四张已审核的本地 JPG、PNG 或 WebP。
+   渲染依赖 `svg2png`、中文字体和 FFmpeg。视频默认是同一套图文卡片的静音版，带可单独使用的 SRT。
+   加 `--narrate` 可使用本机 Windows 中文语音或 `espeak-ng`；无中文语音时返回错误。
+
+   ```bash
+   ai-ops douyin cli-status
+   ai-ops douyin prepare --article-id 123 --out ./data/review/douyin-123-v1
+   ai-ops douyin prepare --markdown ./article.md --topic-id 2 --out ./data/review/douyin-md-v1
+   ```
+
+2. 用 `preview.jpg` 核对卡片顺序，用 `caption.txt` 核对发布文案，打开 `video.mp4` 查看读速、
+   字幕、边距和证据图。图文投稿时，按序选择 `carousel/` 的竖屏 PNG，由账号负责人在抖音创作者入口预览和投稿。
+   第一张为封面。编辑原稿后重新生成预览包，保留原稿、配图和对应视频的版本关系。
+3. 如需自动执行视频投稿，在同一工作台环境用以下命令把视频包登记为一个指定账号的待审稿件。
+   重复登记同一包、同一账号和同一可见范围时复用已有记录。默认仅自己可见，公开稿使用 `--visibility public`。
+   登记只创建待审稿。获得稿件及目标账号的人工批准后，通过现有发布计划分发。
+
+   ```bash
+   ai-ops douyin stage --pack ./data/review/douyin-123-v1 --account-id 7
+   ```
+
+4. 此类视频稿只走已启用的官方抖音 API，需要账号已获 `video.create.bind`。工作台在上传前核对视频摘要。
+   API 停用、文件改动、权限缺失或提交状态未知时，发布任务保留相应证据供人工核对。受理、审核和公开按上文归档。
 
 仓库里的 TikTok 国际版使用 `video.upload` 向收件箱交付草稿，`publish_id` 用于查询传输进度，由创作者在 TikTok 完成投稿。
 [TikTok 上传说明](https://developers.tiktok.com/docs/en/content-posting-api-reference-upload-video) [TikTok 传输状态](https://developers.tiktok.com/docs/en/content-posting-api-reference-get-video-status)

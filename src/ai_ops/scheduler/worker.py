@@ -1587,6 +1587,12 @@ async def _try_publishers(
     """按优先级尝试该平台所有 Publisher，第一个成功即返回。"""
     active_registry = registry if registry is not None else default_registry
     publishers = active_registry.resolve(platform)
+    if content.douyin_review_video_sha256 is not None:
+        publishers = [p for p in publishers if platform == Platform.DOUYIN
+                      and p.kind == PublisherKind.DOUYIN_OPEN_API]
+        if len(publishers) != 1:
+            return PublishResult(success=False, retryable=False,
+                                 error="抖音待审预览包需要已启用的唯一官方 API 发布器")
     if not publishers:
         return PublishResult(success=False, error=f"未注册 {platform} 的 Publisher")
 
@@ -1738,13 +1744,18 @@ def _escalate_health_on_failure(session, account_id: int) -> None:
 
 def _build_content(article: Article) -> PublishContent:
     images = [a.local_path for a in article.assets if a.asset_type == "image"]
-    videos = [a.local_path for a in article.assets if a.asset_type == "video"]
+    video_assets = [a for a in article.assets if a.asset_type == "video"]
+    douyin_review_video_sha256 = next(
+        ((asset.meta or {}).get("video_sha256", "") for asset in video_assets
+         if (asset.meta or {}).get("douyin_pack")), None
+    )
     return PublishContent(
         title=article.title,
         body=article.body,
         content_type=article.content_type,
         images=images,
-        videos=videos,
+        videos=[a.local_path for a in video_assets],
+        douyin_review_video_sha256=douyin_review_video_sha256,
         tags=article.extra.get("tags", []) if article.extra else [],
         # Local editorial provenance belongs to the library, not a platform API payload.
         extra={k: v for k, v in (article.extra or {}).items() if k != "_tech_news"},

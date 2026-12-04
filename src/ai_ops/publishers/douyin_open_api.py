@@ -76,6 +76,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import hashlib
 import json
 import math
 import mimetypes
@@ -751,6 +752,12 @@ class DouyinOpenApiPublisher(PublisherBase):
             with video.open("rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
                 readable = handle.read(1)
+                if content.douyin_review_video_sha256 is not None:
+                    if size > settings.douyin_open_api_max_video_bytes:
+                        return None, None, "抖音视频超过配置大小上限"
+                    handle.seek(0)
+                    if hashlib.file_digest(handle, "sha256").hexdigest() != content.douyin_review_video_sha256:
+                        return None, None, "抖音视频已偏离待审预览包，请重新生成并审核"
         except (OSError, ValueError):
             return None, None, "抖音视频不存在或不可读"
         if not size or not readable:
