@@ -19,6 +19,7 @@ from ..core.models import (
     PublicationPlan, PublishJob, Topic, WritingTemplate, WritingVoice,
 )
 from ..core.schemas import ArticleIn
+from ..im import selection as references
 from .auth import require_api_key
 from .personal_editorial import DB, Revision, check_facts, draft, generate, project, record, save_record
 
@@ -94,6 +95,7 @@ def codex_status():
 
 class DraftMaterial(BaseModel):
     material: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80000)]
+    reference_ids: references.ReferenceIds = Field(default_factory=list)
 
 
 @router.post("/topics/{topic_id}/draft-preview")
@@ -103,9 +105,14 @@ async def draft_from_material(topic_id: int, data: DraftMaterial, db: DB):
     project(db, topic_id)
     context = writing_context(db, topic_id)
     voice = default_voice(db, topic_id, context)
-    return await generate(PlatformCopy, "根据素材和项目写作要求撰写完整中文稿件，保留事实、数字和来源链接。",
-                          {"素材": data.material, "项目写作要求": context, "文风": voice.rules if voice else ""},
-                          **project_model_options(db, topic_id))
+    chosen = references.resolve(data.reference_ids, require_snapshot=True)
+    draft = await generate(PlatformCopy,
+        "根据素材和项目写作要求撰写完整中文稿件，保留事实、数字和来源链接。" + references.PROMPT_RULE,
+        {"素材": data.material, "项目写作要求": context, "文风": voice.rules if voice else "",
+         **references.prompt_context(chosen)}, **project_model_options(db, topic_id))
+    if not chosen:
+        return draft
+    return {**draft.model_dump(), "reference_receipt": references.preview_receipt(topic_id, chosen)}
 
 
 @router.post("/topics/{topic_id}/writing-settings/preview")

@@ -4,11 +4,13 @@ import { useQuery } from "@tanstack/react-query"
 import { api, type Topic } from "@/lib/api"
 
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger } from "@/components/ui/select"
+import { Bookmark } from "lucide-react"
 
 const navigation = [
   { path: "/workspace", label: "工作台", icon: House },
   { path: "/accounts", label: "账号管理", icon: Users },
   { path: "/articles", label: "内容库", icon: Files },
+  { path: "/references", label: "参考库", icon: Bookmark },
   { path: "/calendar", label: "发布日历", icon: CalendarDays },
   { path: "/reviews", label: "发布审核", icon: ClipboardCheck },
   { path: "/jobs", label: "发布记录", icon: FileClock },
