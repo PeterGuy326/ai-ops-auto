@@ -15,10 +15,12 @@ from .personal_im.cli_commands import register_im_commands
 from .jobhunt.cli_commands import jobhunt_app
 from .materials.cli_commands import materials_app
 from .news.cli_commands import news_app
+from .news.community import app as community_app
 from .im.cli_commands import im_app as reference_im_app, reference_app
 from .plugin_commands import plugin_app
 from .profile.cli_commands import profile_app
 from .reports.cli_commands import report_app
+
 
 app = typer.Typer(
     help="ai-ops-auto CLI",
@@ -342,6 +344,8 @@ def cmd_zhihu_login(account_id: int = typer.Argument(..., min=1)):
 # 数据回流自动出报子组：`python -m ai_ops.cli report daily/weekly`
 app.add_typer(report_app, name="report")
 app.add_typer(news_app, name="news")
+
+app.add_typer(community_app, name="community")
 
 # 求职投递专题：`python -m ai_ops.cli jobhunt parse-resume ...`
 app.add_typer(jobhunt_app, name="jobhunt")
