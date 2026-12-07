@@ -15,12 +15,12 @@ from .personal_im.cli_commands import register_im_commands
 from .jobhunt.cli_commands import jobhunt_app
 from .materials.cli_commands import materials_app
 from .news.cli_commands import news_app
+from .news.community import app as community_app
 from .im.cli_commands import im_app as reference_im_app, reference_app
 from .plugin_commands import plugin_app
 from .profile.cli_commands import profile_app
 from .reports.cli_commands import report_app
 
-from ai_ops.news.community import app as community_app
 
 app = typer.Typer(
     help="ai-ops-auto CLI",

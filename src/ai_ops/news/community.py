@@ -11,7 +11,6 @@ from urllib.parse import urlsplit
 import httpx
 import typer
 
-from . import project_news
 
 app = typer.Typer(help="Discover community questions and record the author's own replies.")
 
@@ -23,6 +22,8 @@ def project(ctx: typer.Context, topic_id: int = typer.Option(..., min=1)):
 
 @contextmanager
 def desk(topic):
+    from . import project_news
+
     with project_news.ledger(topic) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript("""

@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import httpx
 from typer.testing import CliRunner
 
-from ai_ops.news import community
+from ai_ops.news import community, project_news
 
 
 def test_question_history_and_weekly_attribution(tmp_path, monkeypatch):
-    monkeypatch.setattr(community.project_news.workflow, "settings", SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(project_news.workflow, "settings", SimpleNamespace(data_dir=tmp_path))
     runner = CliRunner()
 
     def call(args):
@@ -36,7 +36,7 @@ def test_question_history_and_weekly_attribution(tmp_path, monkeypatch):
     candidate = call(["propose", "render", "Rendering walkthrough"])["candidate"]
     traces = call(["trace", candidate])
     assert len(traces) == 6 and sum(len(r["history"]) for r in traces) == 2
-    topic = community.project_news.candidate(1, candidate)
+    topic = project_news.candidate(1, candidate)
     assert "redacted group question" not in topic["summary"] and topic["status"] == "pending"
     week = call(["weekly", stamp[:10]])
     assert week["answers"] == week["reader_followups"] == week["topics"] == 1
