@@ -18,6 +18,7 @@ import uuid
 from pydantic import BaseModel, ValidationError
 import typer
 
+from .harness import app as harness_app
 from .client import AgentContractClient, ClientError, DEFAULT_AGENT_API_URL
 from .schemas import (
     MAX_CONTRACT_REQUEST_BODY_BYTES,
@@ -140,6 +141,8 @@ def _call_api(
         _fail("invalid_response", "Agent API client returned an invalid DTO")
     _echo_json(response.model_dump(mode="json"))
 
+
+agent_app.add_typer(harness_app, name="harness")
 
 @agent_app.command("stage-content")
 def stage_content(
