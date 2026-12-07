@@ -20,6 +20,8 @@ from .plugin_commands import plugin_app
 from .profile.cli_commands import profile_app
 from .reports.cli_commands import report_app
 
+from ai_ops.news.community import app as community_app
+
 app = typer.Typer(
     help="ai-ops-auto CLI",
     # A command bug must never make Rich render Settings internals and their
@@ -342,6 +344,8 @@ def cmd_zhihu_login(account_id: int = typer.Argument(..., min=1)):
 # 数据回流自动出报子组：`python -m ai_ops.cli report daily/weekly`
 app.add_typer(report_app, name="report")
 app.add_typer(news_app, name="news")
+
+app.add_typer(community_app, name="community")
 
 # 求职投递专题：`python -m ai_ops.cli jobhunt parse-resume ...`
 app.add_typer(jobhunt_app, name="jobhunt")
