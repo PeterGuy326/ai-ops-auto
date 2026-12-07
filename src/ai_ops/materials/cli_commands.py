@@ -20,11 +20,13 @@ from .baidu_pan import (
     RateLimited,
     select_quota,
 )
+from .capture import capture_app
 from .layout import Layout
 from .state import MaterialState
 from .sync import DEFAULT_MATERIAL_ROOT, SyncConfig, sync_materials
 
-materials_app = typer.Typer(help="素材库：手机照片 / 视频 0 步入库（百度网盘）")
+materials_app = typer.Typer(help="素材采集、录制与同步")
+materials_app.add_typer(capture_app, name="capture")
 
 
 def _failexit(message: str, code: int = 2) -> SystemExit:
