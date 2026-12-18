@@ -10,6 +10,13 @@ once release automation is established.
 
 ### Added
 
+- Document a set of AI-native team principles and map each one to the existing
+  agent contract, API/CLI/MCP surface, evaluation gates, context assets and profile
+  distills, marking Go First as not matching the current Python codebase.
+- Document a capture-first personal knowledge workflow: clipping articles into Markdown
+  with Obsidian Web Clipper and leaving summarising, tagging and retrieval to AI on demand.
+  The document maps the idea to the existing reference library, corpus and profile distills,
+  and states that there is no Obsidian integration today.
 - WeChat draft packages preserve source images and source captions. The draft uploader verifies
   each material and reads the saved draft back. Public WeChat receipts and historical imports
   keep only public article identifiers and links.
