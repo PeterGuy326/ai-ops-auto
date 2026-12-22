@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import logging
 import os
@@ -210,7 +211,9 @@ def make_cover(directory: Path, story: Story, heading: str):
 
 
 def narrate(script: str, path: Path):
-    if shutil.which("powershell.exe") and (os.name == "nt" or shutil.which("wslpath")):
+    powershell = shutil.which("powershell.exe")
+    wsl = os.name != "nt" and shutil.which("wslpath")
+    if powershell and (os.name == "nt" or wsl):
         target = str(path.resolve()) if os.name == "nt" else subprocess.check_output(
             ["wslpath", "-w", str(path.resolve())], text=True
         ).strip()
@@ -228,7 +231,7 @@ $s.Speak($argsData[0])
 $s.Dispose()
 """
         encoded = base64.b64encode(command.encode("utf-16le")).decode()
-        cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+        cmd = [powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded]
         stdin = json.dumps([script, target], ensure_ascii=False).encode("utf-8")
     else:
         exe = shutil.which("espeak-ng")
@@ -236,7 +239,13 @@ $s.Dispose()
             raise ValueError("请安装本机中文语音或 espeak-ng，或上传自己的录音")
         cmd = [exe, "-v", "cmn", "-s", "165", "-w", str(path), "--stdin"]
         stdin = script.encode("utf-8")
-    subprocess.run(cmd, input=stdin, check=True, capture_output=True, timeout=180)
+    try:
+        subprocess.run(cmd, input=stdin, check=True, capture_output=True, timeout=180)
+    except OSError as exc:
+        if not (wsl and powershell and exc.errno == errno.ENOEXEC and Path("/init").is_file()):
+            raise
+        # A WSL session can find Windows executables without having binfmt interop enabled.
+        subprocess.run(["/init", *cmd], input=stdin, check=True, capture_output=True, timeout=180)
 
 
 def render_video(directory: Path, editions: Editions, shots: list[Path]) -> float:
