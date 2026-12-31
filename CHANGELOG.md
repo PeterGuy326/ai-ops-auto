@@ -10,6 +10,9 @@ once release automation is established.
 
 ### Added
 
+- Add a local Docker-over-SSH recipe for Orca workspaces with locked dependency
+  installation, a frontend build and a worktree-local SQLite database.
+
 - Document a set of AI-native team principles and map each one to the existing
   agent contract, API/CLI/MCP surface, evaluation gates, context assets and profile
   distills, marking Go First as not matching the current Python codebase.
