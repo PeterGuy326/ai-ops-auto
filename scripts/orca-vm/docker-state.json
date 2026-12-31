@@ -1,0 +1,7 @@
+{
+  "baseName": "ai-ops-auto-orca:base",
+  "authVolume": "ai-ops-auto-orca-codex",
+  "projectRoot": "/home/node/ai-ops-auto",
+  "repoUrl": "https://github.com/PeterGuy326/ai-ops-auto.git",
+  "repoRef": "main"
+}

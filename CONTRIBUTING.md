@@ -10,6 +10,8 @@
 
 ## Development setup
 
+使用 Orca 时，可按[独立开发环境指南](docs/orca-workspaces.md)为每个工作区启动本地 Docker 容器，自动安装前后端依赖并初始化独立的 SQLite 数据库。
+
 ```bash
 git clone https://github.com/PeterGuy326/ai-ops-auto.git
 cd ai-ops-auto

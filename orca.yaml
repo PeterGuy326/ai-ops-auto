@@ -1,0 +1,23 @@
+scripts:
+  setup: ./scripts/orca-vm/setup.sh
+
+environmentRecipes:
+  - id: ai-ops
+    name: AI Ops · Docker (SSH)
+    create: ./scripts/orca-vm/docker.sh create
+    suspend: ./scripts/orca-vm/docker.sh suspend
+    resume: ./scripts/orca-vm/docker.sh resume
+    destroy: ./scripts/orca-vm/docker.sh destroy
+    passEnv:
+      - SSH_AUTH_SOCK
+      - DOCKER_HOST
+      - DOCKER_CONTEXT
+      - DOCKER_CONFIG
+      - ORCA_SSH_IDENTITY_FILE
+      - ORCA_DOCKER_IMAGE
+      - ORCA_CODEX_VOLUME
+    timeoutSeconds:
+      create: 600
+      suspend: 60
+      resume: 120
+      destroy: 60

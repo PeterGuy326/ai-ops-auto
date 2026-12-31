@@ -1,1 +1,2 @@
 docker-entrypoint.sh text eol=lf
+scripts/orca-vm/*.sh text eol=lf
